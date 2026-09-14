@@ -352,6 +352,35 @@ namespace Terraform.Play
         public int BrickCount { get { return _bricks.Count; } }
         public int HoledCells { get { return _holed.Count; } }
 
+        // ---- detail range -------------------------------------------------------------
+        //
+        // Dug ground is built in full -- brick meshes, their collision, the terrain holed over
+        // them -- only within DetailRangeMetres of the viewer, per 32 m tile. Farther away the
+        // bricks are let go and the holes filled, so the terrain draws intact over it and what
+        // the world costs follows where people are, not everything ever dug. The same rule, range
+        // and tile size as the Unreal prototype, so the two measure alike.
+
+        [System.NonSerialized] public float DetailRangeMetres = 120f;
+        [System.NonSerialized] public float DetailHysteresisMetres = 20f;
+        const float DetailTileMetres = 32f;
+
+        readonly Dictionary<int, bool> _tileDetail = new Dictionary<int, bool>();
+        readonly Dictionary<int, HashSet<int>> _tileBricks = new Dictionary<int, HashSet<int>>();
+        Vector3 _viewer;
+
+        public int DetailSwitches { get; private set; }
+
+        public int DetailedTiles
+        {
+            get
+            {
+                int n = 0;
+                foreach (KeyValuePair<int, bool> pair in _tileDetail)
+                    if (pair.Value && _tileBricks.ContainsKey(pair.Key)) n++;
+                return n;
+            }
+        }
+
         void Awake()
         {
             // A world size from the command line, for measuring at scale without editing the
@@ -427,6 +456,8 @@ namespace Terraform.Play
 
             _bricks.Clear();
             _holed.Clear();
+            _tileDetail.Clear();
+            _tileBricks.Clear();
             if (_terrain != null) _terrain.ClearHoles();
 
             _world = new HybridWorld(new VertexGround(_grid), ColumnSize,
@@ -495,6 +526,10 @@ namespace Terraform.Play
 
         void Update()
         {
+            // Where the view is before anything this frame aims the camera somewhere else.
+            if (_cam != null) _viewer = _cam.transform.position;
+            UpdateDetailRange();
+
             if (InputCompat.EscapePressed && _menu != null) _menu.Toggle();
 
             if (_menu != null && _menu.IsOpen)
@@ -725,7 +760,17 @@ namespace Terraform.Play
             LastVolume = ((VertexRectCommand)command).SignedVolume;
             CutFill += LastVolume;
 
-            AfterSurfaceEdit();
+            // Cells rx..rx1 have corners rx..rx1+1: only those vertices can have moved.
+            AfterSurfaceEdit(rx0, rz0, rx1 + 1, rz1 + 1);
+        }
+
+        void AfterSurfaceEdit(int vx0, int vz0, int vx1, int vz1)
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            _terrain.Sync(vx0, vz0, vx1, vz1);
+            SurfaceMs = (float)watch.Elapsed.TotalMilliseconds;
+
+            FlushDirty();
         }
 
         void AfterSurfaceEdit()
@@ -792,13 +837,16 @@ namespace Terraform.Play
                 Selective ? SpanMaterials.Names[target < SpanMaterials.Count ? target : 0] : "everything",
                 removed);
 
+            // The bricks this swing reached, before FlushDirty forgets them.
+            var touched = new List<int>(_world.Dirty);
+
             FlushDirty();
 
             // Always, not only when the ceded count moved. Breaking through to the sky inside
             // a brick the spans already owned changes no count, so gating on that left the
             // terrain covering the new opening -- a hole you had visibly dug and could not
             // see through. SyncHoles only uploads when something actually changed.
-            SyncHoles();
+            SyncHoles(touched);
         }
 
         // ---- holes -------------------------------------------------------------
@@ -813,15 +861,30 @@ namespace Terraform.Play
         /// </summary>
         void SyncHoles()
         {
+            var all = new List<int>();
+            for (int bz = 0; bz < _world.BricksZ; bz++)
+                for (int bx = 0; bx < _world.BricksX; bx++)
+                    if (_world.BrickCeded(bx, bz)) all.Add(_world.BrickIndex(bx, bz));
+
+            SyncHoles(all);
+        }
+
+        /// <summary>
+        /// Punch the terrain over these bricks wherever they are dug open, in detailed tiles only.
+        /// Per brick rather than across the world: a swing reaches a few, and checking every
+        /// ceded brick's every cell on each swing grew with everything ever dug.
+        /// </summary>
+        void SyncHoles(IEnumerable<int> bricks)
+        {
             bool changed = false;
 
-            int per = _world.ColumnsPerCell;
-
-            for (int bz = 0; bz < _world.BricksZ; bz++)
+            foreach (int index in bricks)
             {
-                for (int bx = 0; bx < _world.BricksX; bx++)
+                int bx = index % _world.BricksX;
+                int bz = index / _world.BricksX;
                 {
                     if (!_world.BrickCeded(bx, bz)) continue;
+                    if (!IsDetailed(TileOfBrick(index))) continue;
 
                     int c0 = bx * _world.CellsPerBrick;
                     int r0 = bz * _world.CellsPerBrick;
@@ -874,6 +937,99 @@ namespace Terraform.Play
             return false;
         }
 
+        // ---- detail range ---------------------------------------------------------
+
+        int TileBricksAcross { get { return Mathf.Max(1, Mathf.RoundToInt(DetailTileMetres / (_world.CellsPerBrick * CellSize))); } }
+
+        int TilesAcross { get { return Mathf.CeilToInt(_world.BricksX / (float)TileBricksAcross); } }
+
+        int TileOfBrick(int brickIndex)
+        {
+            int per = TileBricksAcross;
+            return (brickIndex / _world.BricksX / per) * TilesAcross + (brickIndex % _world.BricksX) / per;
+        }
+
+        float DistanceToTile(int tile)
+        {
+            float tileMetres = TileBricksAcross * _world.CellsPerBrick * CellSize;
+            int tx = tile % TilesAcross, tz = tile / TilesAcross;
+
+            float x = _grid.Origin.x + (tx + 0.5f) * tileMetres;
+            float z = _grid.Origin.z + (tz + 0.5f) * tileMetres;
+            var centre = new Vector3(x, VertexSurface.MetresAtWorld(_grid, x, z), z);
+
+            return Vector3.Distance(_viewer, centre) - tileMetres * 0.70710678f;
+        }
+
+        /// <summary>Decided on first asking, so ground dug beside the viewer shows at once.</summary>
+        bool IsDetailed(int tile)
+        {
+            bool known;
+            if (_tileDetail.TryGetValue(tile, out known)) return known;
+
+            bool detailed = DistanceToTile(tile) < DetailRangeMetres;
+            _tileDetail[tile] = detailed;
+            return detailed;
+        }
+
+        void UpdateDetailRange()
+        {
+            if (_world == null || _tileBricks.Count == 0) return;
+
+            var tiles = new List<int>(_tileBricks.Keys);
+            foreach (int tile in tiles)
+            {
+                bool was = IsDetailed(tile);
+                float distance = DistanceToTile(tile);
+                bool now = was ? distance <= DetailRangeMetres + DetailHysteresisMetres : distance < DetailRangeMetres;
+                if (now != was) SetDetailed(tile, now);
+            }
+        }
+
+        void SetDetailed(int tile, bool detailed)
+        {
+            _tileDetail[tile] = detailed;
+            DetailSwitches++;
+
+            HashSet<int> bricks;
+            if (!_tileBricks.TryGetValue(tile, out bricks)) return;
+
+            if (detailed)
+            {
+                foreach (int index in bricks)
+                {
+                    float build, cook;
+                    BuildBrick(index % _world.BricksX, index / _world.BricksX, out build, out cook);
+                }
+                SyncHoles(bricks);
+                return;
+            }
+
+            // Let go: meshes and colliders destroyed, the terrain made whole over them again.
+            foreach (int index in bricks)
+            {
+                Brick brick;
+                if (_bricks.TryGetValue(index, out brick))
+                {
+                    if (brick.Go != null) Destroy(brick.Go);
+                    if (brick.Mesh != null) Destroy(brick.Mesh);
+                    _bricks.Remove(index);
+                }
+
+                int c0 = (index % _world.BricksX) * _world.CellsPerBrick;
+                int r0 = (index / _world.BricksX) * _world.CellsPerBrick;
+                for (int j = 0; j < _world.CellsPerBrick; j++)
+                {
+                    for (int i = 0; i < _world.CellsPerBrick; i++)
+                    {
+                        int cx = c0 + i, cz = r0 + j;
+                        if (_holed.Remove(cz * _world.Ground.CellsX + cx)) _terrain.SetHole(cx, cz, true);
+                    }
+                }
+            }
+            _terrain.CommitHoles();
+        }
+
         // ---- meshing -----------------------------------------------------------
 
         void FlushDirty()
@@ -886,6 +1042,13 @@ namespace Terraform.Play
                 int bx = index % _world.BricksX;
                 int bz = index / _world.BricksX;
                 if (!_world.BrickCeded(bx, bz)) continue;
+
+                int tile = TileOfBrick(index);
+                HashSet<int> inTile;
+                if (!_tileBricks.TryGetValue(tile, out inTile)) _tileBricks[tile] = inTile = new HashSet<int>();
+                inTile.Add(index);
+
+                if (!IsDetailed(tile)) continue;
 
                 float build, cook;
                 BuildBrick(bx, bz, out build, out cook);

@@ -206,6 +206,35 @@ namespace Terraform.View
         }
 
         /// <summary>
+        /// Push only the vertices in a rectangle, inclusive. What every edit should call: the
+        /// whole-map Sync above rewrote all 1025 x 1025 heights -- and re-cooked all of the
+        /// terrain's collision -- for a change of a handful, which at a kilometre was 60 ms a raise.
+        /// </summary>
+        public void Sync(int vx0, int vz0, int vx1, int vz1)
+        {
+            if (!Valid) return;
+
+            vx0 = Mathf.Max(0, vx0);
+            vz0 = Mathf.Max(0, vz0);
+            vx1 = Mathf.Min(_grid.VertsX - 1, vx1);
+            vz1 = Mathf.Min(_grid.VertsZ - 1, vz1);
+            if (vx1 < vx0 || vz1 < vz0) return;
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+
+            float inv = 1f / _heightRange;
+            var region = new float[vz1 - vz0 + 1, vx1 - vx0 + 1];
+
+            for (int vz = vz0; vz <= vz1; vz++)
+                for (int vx = vx0; vx <= vx1; vx++)
+                    region[vz - vz0, vx - vx0] = Mathf.Clamp01(_grid.GetMetres(vx, vz) * inv);
+
+            _data.SetHeights(vx0, vz0, region);
+
+            LastSyncMs = (float)sw.Elapsed.TotalMilliseconds;
+        }
+
+        /// <summary>
         /// Punch or restore one cell -- the quad between four vertices, which is exactly
         /// what a terrain hole sample covers. This is the basis of the hybrid posture:
         /// heightmap surface, hole at the shaft mouth, generated geometry below.
@@ -223,17 +252,45 @@ namespace Terraform.View
             int hx = Mathf.Clamp(cx * _holesRes / _grid.CellsX, 0, _holesRes - 1);
             int hz = Mathf.Clamp(cz * _holesRes / _grid.CellsZ, 0, _holesRes - 1);
 
+            if (_solid[hz, hx] == solid) return;
+
             _solid[hz, hx] = solid;
+            HoleCount += solid ? -1 : 1;
+
+            _pendingMinX = Mathf.Min(_pendingMinX, hx);
+            _pendingMinZ = Mathf.Min(_pendingMinZ, hz);
+            _pendingMaxX = Mathf.Max(_pendingMaxX, hx);
+            _pendingMaxZ = Mathf.Max(_pendingMaxZ, hz);
         }
 
-        /// <summary>Upload the hole mask once. Returns false if Unity rejected it.</summary>
+        // The rectangle of hole samples changed since the last commit; empty when max < min.
+        int _pendingMinX = int.MaxValue, _pendingMinZ = int.MaxValue, _pendingMaxX = -1, _pendingMaxZ = -1;
+
+        /// <summary>
+        /// Upload what SetHole changed, once: only the rectangle around the changed samples. The
+        /// whole mask went up every time before -- a million samples, and the collision rebuilt
+        /// across the whole terrain, for each dig -- plus a recount of every hole. Returns false
+        /// if Unity rejected it.
+        /// </summary>
         public bool CommitHoles()
         {
             if (!Valid) return false;
+            if (_pendingMaxX < _pendingMinX) return true;
+
+            int w = _pendingMaxX - _pendingMinX + 1;
+            int h = _pendingMaxZ - _pendingMinZ + 1;
+            var region = new bool[h, w];
+            for (int z = 0; z < h; z++)
+                for (int x = 0; x < w; x++)
+                    region[z, x] = _solid[_pendingMinZ + z, _pendingMinX + x];
+
+            int baseX = _pendingMinX, baseZ = _pendingMinZ;
+            _pendingMinX = _pendingMinZ = int.MaxValue;
+            _pendingMaxX = _pendingMaxZ = -1;
 
             try
             {
-                _data.SetHoles(0, 0, _solid);   // false means hole
+                _data.SetHoles(baseX, baseZ, region);   // false means hole
                 LastHoleError = null;
             }
             catch (System.Exception e)
@@ -245,7 +302,6 @@ namespace Terraform.View
                 return false;
             }
 
-            RecountHoles();
             return true;
         }
 

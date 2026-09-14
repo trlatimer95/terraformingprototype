@@ -543,9 +543,10 @@ namespace Terraform.Play
                 Mean(f.Frame), Pct(f.Frame, 0.5f), Pct(f.Frame, 0.95f), Pct(f.Frame, 0.99f), Max(f.Frame), Over(f.Frame, 33.3f),
                 Mean(f.Main), Mean(f.Render), Mean(f.Gpu), memoryMb);
 
-            Say("[{0,4} tiles, {1}] {2} bricks, {3} holed cells | frame avg {4:0.00} p95 {5:0.00} p99 {6:0.00} max {7:0.00} ms, {8} over 33 ms | main {9:0.00} render {10:0.00} gpu {11:0.00} ms | {12:0} MB",
+            Say("[{0,4} tiles, {1}] {13} detailed tiles, {14} switches | {2} bricks, {3} holed cells | frame avg {4:0.00} p95 {5:0.00} p99 {6:0.00} max {7:0.00} ms, {8} over 33 ms | main {9:0.00} render {10:0.00} gpu {11:0.00} ms | {12:0} MB",
                 _edited, view, _scene.BrickCount, _scene.HoledCells, Mean(f.Frame), Pct(f.Frame, 0.95f), Pct(f.Frame, 0.99f),
-                Max(f.Frame), Over(f.Frame, 33.3f), Mean(f.Main), Mean(f.Render), Mean(f.Gpu), memoryMb);
+                Max(f.Frame), Over(f.Frame, 33.3f), Mean(f.Main), Mean(f.Render), Mean(f.Gpu), memoryMb,
+                _scene.DetailedTiles, _scene.DetailSwitches);
 
             if (e != null)
             {
