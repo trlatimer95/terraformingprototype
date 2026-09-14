@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using UnityEngine;
 using Terraform.Core;
+using Terraform.View;
 using Debug = UnityEngine.Debug;
 
 namespace Terraform.Play
@@ -276,6 +277,12 @@ namespace Terraform.Play
 
                     ViewOverview();
                     _edits = new Edits();
+                    if (_scene.TerrainView != null)
+                    {
+                        _scene.TerrainView.LodFlushes = 0;
+                        _scene.TerrainView.LodFlushTotalMs = 0f;
+                        _scene.TerrainView.LodFlushMaxMs = 0f;
+                    }
                     Enter(Phase.Editing, now);
                     return;
                 }
@@ -560,6 +567,14 @@ namespace Terraform.Play
                     _edited, Mean(e.RaiseMs), Max(e.RaiseMs), Mean(e.DigMs), Max(e.DigMs), e.Refused,
                     Mean(e.LatencyMs), Mean(e.LatencyFrames), Max(e.LatencyMs), Max(e.LatencyFrames), e.TimedOut,
                     e.LatencyMs.Count + e.TimedOut);
+
+                UnityTerrainView terrainView = _scene.TerrainView;
+                if (terrainView != null)
+                {
+                    Say("[{0,4} tiles, edits] height writes {1}: {2} deferred LOD rebuilds, avg {3:0.000} max {4:0.000} ms",
+                        _edited, terrainView.Mode, terrainView.LodFlushes,
+                        terrainView.LodFlushes > 0 ? terrainView.LodFlushTotalMs / terrainView.LodFlushes : 0f, terrainView.LodFlushMaxMs);
+                }
             }
             else
             {

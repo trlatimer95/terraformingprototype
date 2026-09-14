@@ -19,6 +19,30 @@ namespace Terraform.View
 
         public bool Valid { get; private set; }
         public float LastSyncMs { get; private set; }
+
+        /// <summary>
+        /// How an edit's heights reach Unity Terrain.
+        ///
+        /// Immediate: SetHeights, which also rebuilds the terrain's level-of-detail data for the
+        /// region on the spot.
+        /// DelayLod: SetHeightsDelayLOD, with the level-of-detail rebuild (SyncHeightmap) run once
+        /// at the end of the frame, however many edits the frame made.
+        /// Batched: the same, but the rebuild runs at most every BatchSeconds.
+        ///
+        /// Chosen with -heightWrite immediate|delay|batched. Immediate by default.
+        /// </summary>
+        public enum HeightWrite { Immediate, DelayLod, Batched }
+
+        public HeightWrite Mode = HeightWrite.Immediate;
+        public float BatchSeconds = 0.25f;
+
+        // The deferred rebuilds, for measuring: how many ran and what they cost.
+        public int LodFlushes;
+        public float LodFlushTotalMs;
+        public float LodFlushMaxMs;
+
+        bool _lodPending;
+        float _lodPendingSince;
         public int HoleCount { get; private set; }
         public int HolesResolution { get { return _holesRes; } }
 
@@ -62,6 +86,16 @@ namespace Terraform.View
         {
             _grid = grid;
             _heightRange = heightRange;
+
+            string[] args = System.Environment.GetCommandLineArgs();
+            int at = System.Array.IndexOf(args, "-heightWrite");
+            if (at >= 0 && at + 1 < args.Length)
+            {
+                Mode = args[at + 1] == "delay" ? HeightWrite.DelayLod
+                     : args[at + 1] == "batched" ? HeightWrite.Batched
+                     : HeightWrite.Immediate;
+            }
+            Debug.Log("[UnityTerrainView] height writes: " + Mode);
 
             if (!SupportsGrid(grid))
             {
@@ -229,7 +263,16 @@ namespace Terraform.View
                 for (int vx = vx0; vx <= vx1; vx++)
                     region[vz - vz0, vx - vx0] = Mathf.Clamp01(_grid.GetMetres(vx, vz) * inv);
 
-            _data.SetHeights(vx0, vz0, region);
+            if (Mode == HeightWrite.Immediate)
+            {
+                _data.SetHeights(vx0, vz0, region);
+            }
+            else
+            {
+                _data.SetHeightsDelayLOD(vx0, vz0, region);
+                if (!_lodPending) _lodPendingSince = Time.unscaledTime;
+                _lodPending = true;
+            }
 
             LastSyncMs = (float)sw.Elapsed.TotalMilliseconds;
         }
@@ -396,6 +439,29 @@ namespace Terraform.View
 
             // Reassigning the array is what makes the terrain pick the change up.
             if (_data != null) _data.terrainLayers = new[] { _layer };
+        }
+
+        void LateUpdate()
+        {
+            if (!_lodPending) return;
+            if (Mode == HeightWrite.Batched && Time.unscaledTime - _lodPendingSince < BatchSeconds) return;
+
+            FlushLod();
+        }
+
+        /// <summary>Run the level-of-detail rebuild the deferred writes have been saving up.</summary>
+        public void FlushLod()
+        {
+            if (!_lodPending || !Valid) return;
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            _data.SyncHeightmap();
+            float ms = (float)sw.Elapsed.TotalMilliseconds;
+
+            _lodPending = false;
+            LodFlushes++;
+            LodFlushTotalMs += ms;
+            LodFlushMaxMs = Mathf.Max(LodFlushMaxMs, ms);
         }
 
         void OnDestroy()
