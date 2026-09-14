@@ -545,6 +545,34 @@ namespace Terraform.Play
             UpdateLamp();
         }
 
+        // ---- scripted actions ----------------------------------------------------
+
+        /// <summary>
+        /// Terraform as a click would, aimed from a given eye instead of the player's camera.
+        /// For headless runs, where there is no one to aim. Returns the note the HUD would show.
+        /// </summary>
+        public string ScriptedTerraform(Vector3 eye, Vector3 forward, int direction)
+        {
+            AimFrom(eye, forward);
+            Terraform(direction);
+            return Note;
+        }
+
+        /// <summary>Mine as a click would, aimed from a given eye. Returns the HUD note.</summary>
+        public string ScriptedMine(Vector3 eye, Vector3 forward)
+        {
+            AimFrom(eye, forward);
+            Mine();
+            return Note;
+        }
+
+        void AimFrom(Vector3 eye, Vector3 forward)
+        {
+            if (_cam == null) return;
+            _cam.transform.SetPositionAndRotation(eye, Quaternion.LookRotation(forward));
+            AimTarget();
+        }
+
         // ---- aiming ------------------------------------------------------------
 
         void AimTarget()
