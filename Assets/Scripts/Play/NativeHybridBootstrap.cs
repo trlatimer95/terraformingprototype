@@ -346,8 +346,26 @@ namespace Terraform.Play
 
         static readonly Color GroundColour = new Color(0.36f, 0.44f, 0.28f);
 
+        /// <summary>Keeps the player controller off, for runs that place the camera themselves.</summary>
+        [System.NonSerialized] public bool HoldPlayer;
+
+        public int BrickCount { get { return _bricks.Count; } }
+        public int HoledCells { get { return _holed.Count; } }
+
         void Awake()
         {
+            // A world size from the command line, for measuring at scale without editing the
+            // scene. Must still give a power-of-two-plus-one heightmap.
+            string[] args = System.Environment.GetCommandLineArgs();
+            int sizeArg = System.Array.IndexOf(args, "-worldMetres");
+            float size;
+            if (sizeArg >= 0 && sizeArg + 1 < args.Length &&
+                float.TryParse(args[sizeArg + 1], System.Globalization.NumberStyles.Float,
+                               System.Globalization.CultureInfo.InvariantCulture, out size))
+            {
+                WorldMetres = size;
+            }
+
             SpanMeshBuilder.Surface = null;
             SpanMeshBuilder.Smooth = true;
 
@@ -485,7 +503,7 @@ namespace Terraform.Play
                 return;
             }
 
-            if (_player != null) _player.enabled = true;
+            if (_player != null) _player.enabled = !HoldPlayer;
 
             if (InputCompat.ToggleModelPressed) Doing = Doing == Job.Terraform ? Job.Mine : Job.Terraform;
             if (InputCompat.ToggleSurfacePressed) Selective = !Selective;

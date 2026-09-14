@@ -28,7 +28,26 @@ namespace Terraform.EditorTools
             Run("Builds/Server/TerraformServer.exe", StandaloneBuildSubtarget.Server);
         }
 
-        static void Run(string Output, StandaloneBuildSubtarget subtarget)
+        /// <summary>
+        /// A windowed player for the scale test, with frame timing stats on so it can report main
+        /// thread, render thread and GPU time. The project setting is put back after the build.
+        /// </summary>
+        public static void BuildScale()
+        {
+            bool before = PlayerSettings.enableFrameTimingStats;
+            PlayerSettings.enableFrameTimingStats = true;
+            try
+            {
+                Run("Builds/Scale/Terraform.exe", StandaloneBuildSubtarget.Player, exit: false);
+            }
+            finally
+            {
+                PlayerSettings.enableFrameTimingStats = before;
+            }
+            EditorApplication.Exit(0);
+        }
+
+        static void Run(string Output, StandaloneBuildSubtarget subtarget, bool exit = true)
         {
             string[] scenes = EditorBuildSettings.scenes.Where(s => s.enabled).Select(s => s.path).ToArray();
 
@@ -45,7 +64,7 @@ namespace Terraform.EditorTools
             Debug.Log("[HeadlessBuild] " + subtarget + " " + report.summary.result + ", " + scenes.Length + " scene(s), " +
                       report.summary.totalErrors + " error(s), to " + Output);
 
-            EditorApplication.Exit(report.summary.result == BuildResult.Succeeded ? 0 : 1);
+            if (exit) EditorApplication.Exit(report.summary.result == BuildResult.Succeeded ? 0 : 1);
         }
     }
 }
