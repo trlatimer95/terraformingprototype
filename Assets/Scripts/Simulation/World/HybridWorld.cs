@@ -3,7 +3,7 @@ using UnityEngine;
 using Terraform.Core;
 using Terraform.Span;
 
-namespace Terraform.Play
+namespace Terraform.Simulation
 {
     /// <summary>
     /// The two representations joined.

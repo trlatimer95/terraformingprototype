@@ -1,0 +1,423 @@
+using UnityEngine;
+using Terraform.Core;
+using Terraform.Simulation;
+using Terraform.Span;
+using Terraform.View;
+
+namespace Terraform.Play
+{
+    /// <summary>
+    /// Builds the scene: Unity Terrain drawing the surface, spans below it where anything is dug,
+    /// and a player with a tool. This is the composition root and nothing more -- the ground and its
+    /// rules live in <see cref="TerrainWorld"/>, and each part of the scene in its own component:
+    ///
+    ///   TiledTerrainView    the surface, as one or more Unity Terrain tiles
+    ///   SurfaceDressing     how the surface and dug faces look
+    ///   DugGroundRenderer   brick meshes, terrain holes, the detail range
+    ///   TerraformTool       aiming and clicks, turned into edits
+    ///   PlayerRig           the player, camera, headlamp and viewpoints
+    ///   NativeHybridHud     the readout
+    ///
+    /// Settings stay on this component because the scene has them serialized here.
+    /// </summary>
+    public sealed class NativeHybridBootstrap : MonoBehaviour
+    {
+        [Header("World")]
+        public float WorldMetres = 64f;
+
+        /// <summary>
+        /// Heightmap spacing, and the scale a click works at, in one number: on a heightfield the
+        /// VERTEX is the unit of work. Finer sampling was tried and abandoned -- a vertex too small
+        /// to aim at forces addressing cells, which do not own their vertices.
+        /// </summary>
+        public float CellSize = 1f;
+
+        public float StartHeight = 4f;
+        public float FloorMetres = 0f;
+        public float TerrainHeightRange = 64f;
+
+        /// <summary>
+        /// Underground storage spacing, cycled with C. 1 m is the true-cube look; 0.25 m is sixteen
+        /// columns per square metre.
+        /// </summary>
+        public static readonly float[] ColumnSizes = { 1f, 0.5f, 0.25f };
+
+        /// <summary>
+        /// Runtime toggles are NonSerialized on purpose: Unity writes a public field into the scene
+        /// the moment a component is added, so a default changed in code would leave an existing
+        /// scene running whatever it was first given. That has cost this project three debugging rounds.
+        /// </summary>
+        [System.NonSerialized] public int ColumnSizeIndex = 0;
+        public float ColumnSize { get { return ColumnSizes[Mathf.Clamp(ColumnSizeIndex, 0, ColumnSizes.Length - 1)]; } }
+
+        public float BrickMetres = 4f;
+
+        /// <summary>Cut a demonstration adit and drift on load. In the way on real imported terrain.</summary>
+        public bool CarveTestMine;
+
+        /// <summary>Stands in for the seed a server rolls once per world. Zero picks a fresh one.</summary>
+        public uint OreSeed = 20260909u;
+
+        [Header("Ground source")]
+        public Vector2 SampleOrigin = Vector2.zero;
+        public float SampleStride = 1f;
+        public float SampleFloorMetres = 4f;
+        public int DiffuseResolution = 1024;
+
+        /// <summary>Words looked for in the source terrain's layer names, one per span material. Names survive regeneration; positions do not.</summary>
+        public string TopsoilMatch = "grass";
+        public string SubsoilMatch = "sand";
+        public string RockMatch = "rock";
+
+        /// <summary>Metres per texture tile on dug faces.</summary>
+        public float DugTextureScale = 2f;
+
+        [Header("Tools")]
+        public float Reach = 5f;
+        public float EyeHeight = 1.62f;
+
+        /// <summary>Steepest ground allowed, as rise per run -- a slope, not a height.</summary>
+        public float MaxSlope = 3f;
+
+        /// <summary>0 leaves a sharp point where you clicked.</summary>
+        public float Rounding;
+
+        public float LabelRange = 14f;
+
+        [System.NonSerialized] public bool ShowPanel = true;
+        [System.NonSerialized] public bool ShowHeights = true;
+        [System.NonSerialized] public bool ShowMarkers = true;
+
+        /// <summary>Unity Terrain tiles per side; -terrainTiles N.</summary>
+        [System.NonSerialized] public int TerrainTilesPerSide = 1;
+
+        // ---- the parts --------------------------------------------------------------------------
+
+        public TerrainWorld World { get; private set; }
+        public TiledTerrainView TerrainView { get; private set; }
+        public DugGroundRenderer DugGround { get; private set; }
+        public TerraformTool Tool { get; private set; }
+        public PlayerRig Rig { get; private set; }
+        public bool Imported { get; private set; }
+
+        public HeightGrid Grid { get { return World != null ? World.Grid : null; } }
+        public Camera Cam { get { return Rig != null ? Rig.Cam : null; } }
+
+        // ---- for scripted runs (smoke test, scale test) ---------------------------------------
+
+        public int InteractionCells { get { return World.InteractionCells; } }
+        public bool InteractionCeded(int cx, int cz) { return World.InteractionCeded(cx, cz); }
+        public string ScriptedTerraform(Vector3 eye, Vector3 forward, int direction) { return Tool.ScriptedTerraform(eye, forward, direction); }
+        public string ScriptedMine(Vector3 eye, Vector3 forward) { return Tool.ScriptedMine(eye, forward); }
+        public bool HoldPlayer { get { return Rig.Hold; } set { Rig.Hold = value; } }
+
+        public string NearestOreReport()
+        {
+            return World != null && Rig != null && Rig.Player != null ? World.NearestOreReport(Rig.Player.transform.position) : null;
+        }
+
+        static readonly Color GroundColour = new Color(0.36f, 0.44f, 0.28f);
+
+        HeightGrid _grid;
+        TerrainImport.Source _source;
+        SurfaceDressing _dressing;
+        Material[] _spanMaterials;
+        Light _sun;
+        SkyController _sky;
+        PauseMenu _menu;
+        VertexMarkers _markers;
+
+        void Awake()
+        {
+            ReadCommandLine();
+
+            SpanMeshBuilder.Surface = null;
+            SpanMeshBuilder.Smooth = true;
+
+            EnsureLight();
+            BuildMaterials();
+            BuildSurface();
+
+            if (TerrainView == null || !TerrainView.Valid)
+            {
+                Debug.LogError("[NativeHybrid] Unity Terrain would not initialise for this grid. Nothing else in this scene can work without it.");
+                enabled = false;
+                return;
+            }
+
+            Rig = new GameObject("PlayerRig").AddComponent<PlayerRig>();
+            Tool = gameObject.AddComponent<TerraformTool>();
+            Tool.Reach = Reach;
+
+            BuildUnderground();
+
+            _sky = gameObject.AddComponent<SkyController>();
+            _sky.Initialise(_sun, Cam);
+
+            var markerGo = new GameObject("VertexMarkers");
+            markerGo.transform.SetParent(transform, false);
+            _markers = markerGo.AddComponent<VertexMarkers>();
+            _markers.Range = LabelRange;
+            // Muted: the grid is there to be read past, not looked at.
+            _markers.Initialise(_grid, Rig.Head, Unlit(new Color(0.62f, 0.66f, 0.70f, 1f)), Unlit(new Color(0.40f, 0.85f, 0.50f, 1f)));
+
+            gameObject.AddComponent<NativeHybridHud>().Scene = this;
+            _menu = gameObject.AddComponent<PauseMenu>();
+
+            Rig.GoTo(0);
+
+            Cursor.lockState = CursorLockMode.Locked;
+            Cursor.visible = false;
+        }
+
+        void ReadCommandLine()
+        {
+            string[] args = System.Environment.GetCommandLineArgs();
+
+            int sizeArg = System.Array.IndexOf(args, "-worldMetres");
+            float size;
+            if (sizeArg >= 0 && sizeArg + 1 < args.Length &&
+                float.TryParse(args[sizeArg + 1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out size))
+            {
+                WorldMetres = size;
+            }
+
+            int tilesArg = System.Array.IndexOf(args, "-terrainTiles");
+            int tiles;
+            if (tilesArg >= 0 && tilesArg + 1 < args.Length && int.TryParse(args[tilesArg + 1], out tiles) && tiles > 0)
+            {
+                TerrainTilesPerSide = tiles;
+            }
+        }
+
+        // ---- construction ------------------------------------------------------------------------
+
+        /// <summary>The height grid, filled from the source terrain, and the tiles that draw it.</summary>
+        void BuildSurface()
+        {
+            int cells = Mathf.RoundToInt(WorldMetres / CellSize);
+            var origin = new Vector3(-WorldMetres * 0.5f, 0f, -WorldMetres * 0.5f);
+
+            _grid = new HeightGrid(cells, cells, CellSize, origin, StartHeight);
+
+            if (!TiledTerrainView.SupportsGrid(_grid, TerrainTilesPerSide))
+            {
+                Debug.LogErrorFormat("[NativeHybrid] {0} cells cannot make {1} x {1} terrain tiles: each must be a power of two of 32 or more.",
+                                     cells, TerrainTilesPerSide);
+            }
+
+            // Printed every run on purpose: a serialized value outliving its default shows up here as
+            // a number, not as the tool quietly behaving as it did last week.
+            Debug.LogFormat("[NativeHybrid] {0} m across at {1} m spacing, {2} vertices, {3} x {3} terrain tiles",
+                            WorldMetres, CellSize, cells + 1, TerrainTilesPerSide);
+
+            ImportSource();
+
+            var root = new GameObject("NativeTerrain");
+            root.transform.SetParent(transform, false);
+
+            TerrainView = root.AddComponent<TiledTerrainView>();
+            TerrainView.Initialise(_grid, TerrainHeightRange, GroundColour, TerrainTilesPerSide);
+
+            _dressing = new SurfaceDressing(TerrainView, _grid, _spanMaterials);
+            if (Imported && TerrainView.Valid)
+            {
+                _dressing.Dress(_source, new SurfaceDressing.Options
+                {
+                    SampleOrigin = SampleOrigin,
+                    SampleStride = SampleStride,
+                    DiffuseResolution = DiffuseResolution,
+                    GroundColour = GroundColour,
+                    TopsoilMatch = TopsoilMatch,
+                    SubsoilMatch = SubsoilMatch,
+                    RockMatch = RockMatch,
+                    DugTextureScale = DugTextureScale,
+                });
+            }
+        }
+
+        /// <summary>Sample any Unity Terrain already in the scene into the grid, or fall back to the demo hill.</summary>
+        void ImportSource()
+        {
+            _source = TerrainImport.Capture();
+
+            if (_source == null || !_source.Valid)
+            {
+                DemoTerrain.Apply(_grid, StartHeight);
+                return;
+            }
+
+            SampleStride = Mathf.Max(0.01f, SampleStride);
+
+            float offset = TerrainImport.FitOffset(_source, SampleOrigin, SampleStride, _grid.CellsX, _grid.CellsZ, CellSize, SampleFloorMetres);
+            TerrainImport.Apply(_grid, _source, SampleOrigin, SampleStride, offset);
+
+            TerrainImport.Splat splat = TerrainImport.Splat.Build(_source);
+            if (splat == null)
+                Debug.LogWarning("[NativeHybrid] no splatmap read, so the strata under every column will be identical.");
+
+            TerrainImport.Hide(_source);
+            Imported = true;
+        }
+
+        /// <summary>
+        /// Everything below the surface: the world's spans and rules, and what draws them. Built again
+        /// when the column size changes -- spacing is fixed when the span store is made -- which loses
+        /// anything dug, the honest cost of comparing the two looks on the same ground.
+        /// </summary>
+        void BuildUnderground()
+        {
+            if (DugGround != null) Destroy(DugGround.gameObject);
+            TerrainView.ClearHoles();
+
+            World = new TerrainWorld(_grid, new TerrainWorldSettings
+            {
+                CellSize = CellSize,
+                ColumnSize = ColumnSize,
+                BrickMetres = BrickMetres,
+                FloorMetres = FloorMetres,
+                MaxSlope = MaxSlope,
+                Rounding = Rounding,
+                OreSeed = OreSeed,
+                TopsoilMatch = TopsoilMatch,
+                SubsoilMatch = SubsoilMatch,
+                RockMatch = RockMatch,
+            });
+
+            if (_dressing.HasPaint) World.DominantLayerAt = _dressing.DominantLayerAt;
+
+            var dugGo = new GameObject("DugGround");
+            dugGo.transform.SetParent(transform, false);
+            DugGround = dugGo.AddComponent<DugGroundRenderer>();
+            DugGround.Initialise(World, TerrainView, _spanMaterials);
+
+            // Sited either way: the viewpoints need somewhere to stand, and the fallback ore body
+            // is placed relative to it.
+            DemoMine.Site site = DemoMine.ChooseSite(World);
+            DemoMine.PlaceOreBody(World, site);
+            World.BuildOreField();
+            World.FindDeposits();
+
+            if (CarveTestMine)
+            {
+                DemoMine.Carve(World, site);
+                TerrainView.Sync();
+            }
+
+            Rig.Build(World, TerrainView, DugGround, EyeHeight);
+            Rig.SetViews(site);
+
+            Tool.Initialise(World, TerrainView, DugGround, Rig.Cam);
+
+            World.CheckSeam();
+            DugGround.Flush();
+            DugGround.SyncAllHoles();
+        }
+
+        // ---- per frame ------------------------------------------------------------------------------
+
+        void Update()
+        {
+            // Where the view is, before anything this frame aims the camera somewhere else.
+            if (Cam != null) DugGround.Viewer = Cam.transform.position;
+            DugGround.UpdateDetailRange();
+
+            if (InputCompat.EscapePressed && _menu != null) _menu.Toggle();
+
+            if (_menu != null && _menu.IsOpen)
+            {
+                Rig.Tick(true);
+                return;
+            }
+
+            if (InputCompat.ToggleGridPressed) ShowHeights = !ShowHeights;
+            if (InputCompat.MarkersPressed) ShowMarkers = !ShowMarkers;
+            if (InputCompat.PanelPressed) ShowPanel = !ShowPanel;
+
+            if (InputCompat.SpanResolutionPressed)
+            {
+                ColumnSizeIndex = (ColumnSizeIndex + 1) % ColumnSizes.Length;
+                BuildUnderground();
+                Rig.GoTo(0);
+            }
+
+            if (InputCompat.SmoothPressed)
+            {
+                SpanMeshBuilder.Smooth = !SpanMeshBuilder.Smooth;
+                DugGround.RebuildAll();
+            }
+
+            if (InputCompat.DepositPressed) Tool.SetNote(Rig.GoToNextDeposit());
+
+            if (_markers != null)
+            {
+                _markers.Show = ShowMarkers && Tool.Doing == TerraformTool.Job.Terraform;
+                if (Tool.HasTarget) _markers.SetTarget(Tool.TargetVx, Tool.TargetVz);
+            }
+
+            if (InputCompat.SkyPressed && _sky != null) _sky.Next();
+            if (InputCompat.HolePressed) Rig.NextView();
+
+            // The LOD test: raising pixel error simplifies the terrain but not the ceded patches, so
+            // if the seam is going to open it opens here, and only at a distance.
+            if (InputCompat.PixelErrorUpPressed) TerrainView.PixelError = Mathf.Min(TerrainView.PixelError + 5f, 200f);
+            if (InputCompat.PixelErrorDownPressed) TerrainView.PixelError = Mathf.Max(TerrainView.PixelError - 5f, 1f);
+
+            Tool.HandleInput();
+            Rig.Tick(false);
+        }
+
+        void OnDestroy()
+        {
+            SpanMeshBuilder.Surface = null;
+            if (_dressing != null) _dressing.Dispose();
+        }
+
+        // ---- scene furniture ----------------------------------------------------------------------
+
+        void BuildMaterials()
+        {
+            // Its own material per span material: these only ever appear on cut faces, which want
+            // dug earth, not lawn.
+            _spanMaterials = new Material[SpanMaterials.Count];
+            for (int i = 0; i < _spanMaterials.Length; i++) _spanMaterials[i] = Lit(SpanMaterials.Colours[i]);
+        }
+
+        static Material Unlit(Color colour)
+        {
+            Material m = MaterialLibrary.Build("marker", MaterialLibrary.Unlit, MaterialLibrary.UnlitShaders);
+            if (m == null) return null;
+
+            if (m.HasProperty("_BaseColor")) m.SetColor("_BaseColor", colour);
+            if (m.HasProperty("_Color")) m.SetColor("_Color", colour);
+            return m;
+        }
+
+        static Material Lit(Color colour)
+        {
+            Material m = MaterialLibrary.Build("native hybrid", MaterialLibrary.Lit, MaterialLibrary.LitShaders);
+            if (m == null) return null;
+
+            if (m.HasProperty("_BaseColor")) m.SetColor("_BaseColor", colour);
+            if (m.HasProperty("_Color")) m.SetColor("_Color", colour);
+            if (m.HasProperty("_Glossiness")) m.SetFloat("_Glossiness", 0.03f);
+            if (m.HasProperty("_Metallic")) m.SetFloat("_Metallic", 0f);
+            return m;
+        }
+
+        void EnsureLight()
+        {
+            foreach (Light existing in FindObjectsByType<Light>(FindObjectsSortMode.None))
+            {
+                if (existing.type != LightType.Directional) continue;
+                _sun = existing;
+                return;
+            }
+
+            var go = new GameObject("Sun");
+            _sun = go.AddComponent<Light>();
+            _sun.type = LightType.Directional;
+            _sun.shadows = LightShadows.Soft;
+        }
+    }
+}

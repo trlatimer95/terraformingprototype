@@ -1,6 +1,7 @@
 using UnityEngine;
 using Terraform.Core;
 using Terraform.Span;
+using Terraform.Simulation;
 
 namespace Terraform.Play
 {
@@ -68,36 +69,36 @@ namespace Terraform.Play
 
             GUILayout.Label(string.Format("<b>Native hybrid</b>   Unity Terrain + tunnels   {0:0} fps", _fps), _panel);
 
-            GUILayout.Label(Scene.Doing == NativeHybridBootstrap.Job.Terraform
+            GUILayout.Label(Scene.Tool.Doing == TerraformTool.Job.Terraform
                 ? "Doing       <b>terraforming</b> - vertex heightfield, no vertical faces   [M]"
                 : "Doing       <b>mining</b> - spans underneath   [M]", _panel);
 
             GUILayout.Space(4);
 
-            if (Scene.Doing == NativeHybridBootstrap.Job.Terraform)
+            if (Scene.Tool.Doing == TerraformTool.Job.Terraform)
             {
-                GUILayout.Label(Scene.Tool == NativeHybridBootstrap.SurfaceTool.Sculpt
+                GUILayout.Label(Scene.Tool.Tool == TerraformTool.SurfaceTool.Sculpt
                     ? "Tool        <b>sculpt</b> - moves the one vertex you aim at   [1 sculpt  2 flatten]"
                     : "Tool        <b>flatten</b> - levels the cell you aim at   [1 sculpt  2 flatten]", _panel);
 
                 GUILayout.Label(string.Format("Step        <b>{0:0.##} m</b> per click       <b>LMB</b> raise  <b>RMB</b> lower",
-                    Scene.StepUnits * HeightGrid.MetresPerUnit), _panel);
+                    Scene.Tool.StepUnits * HeightGrid.MetresPerUnit), _panel);
 
                 GUILayout.Label(string.Format(
                     "Moved       <b>{0:0.000} m^3</b> last click   <b>{1:0.000} m^3</b> net   max step {2:0.#} m",
-                    Scene.LastVolume, Scene.CutFill,
-                    Scene.MaxStepUnits * HeightGrid.MetresPerUnit), _panel);
+                    Scene.Tool.LastVolume, Scene.Tool.CutFill,
+                    Scene.World.MaxStepUnits * HeightGrid.MetresPerUnit), _panel);
 
                 GUILayout.Label(string.Format(
                     "Aiming at   vertex <b>{0}, {1}</b> at <b>{2:0.###} m</b>   max slope {3:0.#} : 1",
-                    Scene.TargetVx, Scene.TargetVz, Scene.TargetVertexHeight, Scene.MaxSlope), _panel);
+                    Scene.Tool.TargetVx, Scene.Tool.TargetVz, Scene.Tool.TargetVertexHeight, Scene.World.MaxSlope), _panel);
             }
             else
             {
                 GUILayout.Label(string.Format("Bite        <b>{0:0.###} m</b> cube   [- / =]        <b>LMB</b> to mine",
-                    Scene.BiteSize), _panel);
+                    Scene.Tool.BiteSize), _panel);
 
-                GUILayout.Label(Scene.Selective
+                GUILayout.Label(Scene.Tool.Selective
                     ? "Mining      <b>selective</b> - only the material aimed at   [T]"
                     : "Mining      <b>everything</b> in the bite   [T]", _panel);
 
@@ -108,29 +109,29 @@ namespace Terraform.Play
 
                 GUILayout.Label(string.Format(
                     "Ore         <b>{0}</b>   deposits every ~{1:0} m, coal shallow to silver deep",
-                    Scene.World.UseOreField ? "scattered" : "single body",
+                    Scene.World.Hybrid.UseOreField ? "scattered" : "single body",
                     Terraform.Core.OreField.CellMetres), _panel);
 
                 string nearest = Scene.NearestOreReport();
                 if (!string.IsNullOrEmpty(nearest))
                     GUILayout.Label("Nearest     <b>" + nearest + "</b>", _panel);
 
-                string ground = Scene.GroundReport();
+                string ground = Scene.Tool.GroundReport();
                 if (!string.IsNullOrEmpty(ground))
                     GUILayout.Label("Ground      <b>" + ground + "</b>", _panel);
 
-                GUILayout.Label(Scene.SquareToCells
+                GUILayout.Label(Scene.Tool.SquareToCells
                     ? string.Format("Footprint   <b>{0:0.#} m cell</b> across, {1:0.###} m deep   [K]",
-                                    Scene.CellSize, Scene.BiteSize)
+                                    Scene.CellSize, Scene.Tool.BiteSize)
                     : string.Format("Footprint   <b>{0:0.###} m</b> cube - can leave part of a cell standing   [K]",
-                                    Scene.BiteSize), _panel);
+                                    Scene.Tool.BiteSize), _panel);
             }
 
-            GUILayout.Label(Scene.HasTarget
+            GUILayout.Label(Scene.Tool.HasTarget
                 ? string.Format("Cell        <b>{0}, {1}</b> at {2:0.0} m{3}",
-                    Scene.TargetCx, Scene.TargetCz,
-                    Scene.InteractionHeight(Scene.TargetCx, Scene.TargetCz),
-                    Scene.InteractionCeded(Scene.TargetCx, Scene.TargetCz) ? "   <b>ceded to spans</b>" : "")
+                    Scene.Tool.TargetCx, Scene.Tool.TargetCz,
+                    Scene.World.InteractionHeight(Scene.Tool.TargetCx, Scene.Tool.TargetCz),
+                    Scene.World.InteractionCeded(Scene.Tool.TargetCx, Scene.Tool.TargetCz) ? "   <b>ceded to spans</b>" : "")
                 : "Cell        <i>nothing within reach</i>", _panel);
 
             GUILayout.Space(6);
@@ -142,25 +143,25 @@ namespace Terraform.Play
 
             GUILayout.Label(string.Format(
                 "Ceded       <b>{0}</b> bricks    columns stored <b>{1:n0}</b> of {2:n0}",
-                Scene.World.CededBricks, Scene.World.MaterialisedColumns,
-                Scene.World.Spans.ColumnsX * Scene.World.Spans.ColumnsZ), _panel);
+                Scene.World.Hybrid.CededBricks, Scene.World.Hybrid.MaterialisedColumns,
+                Scene.World.Hybrid.Spans.ColumnsX * Scene.World.Hybrid.Spans.ColumnsZ), _panel);
 
             GUILayout.Label(string.Format(
                 "Seam        worst departure <b>{0:0.000000} m</b> from the heightfield",
-                Scene.SeamError), _panel);
+                Scene.World.SeamError), _panel);
 
             GUILayout.Space(6);
 
             GUILayout.Label(string.Format(
                 "Last edit   spans <b>{0:0.00} ms</b> + cook <b>{1:0.00} ms</b> over {2} brick{3}",
-                Scene.BuildMs, Scene.CookMs, Scene.EditBricks, Scene.EditBricks == 1 ? "" : "s"), _panel);
+                Scene.DugGround.BuildMs, Scene.DugGround.CookMs, Scene.DugGround.EditBricks, Scene.DugGround.EditBricks == 1 ? "" : "s"), _panel);
 
             GUILayout.Label(string.Format(
                 "            terrain sync <b>{0:0.00} ms</b>   {1:n0} tris underground",
-                Scene.SurfaceMs, Scene.Triangles), _panel);
+                Scene.Tool.SurfaceMs, Scene.DugGround.Triangles), _panel);
 
-            if (!string.IsNullOrEmpty(Scene.Note))
-                GUILayout.Label("            <b>" + Scene.Note + "</b>", _panel);
+            if (!string.IsNullOrEmpty(Scene.Tool.Note))
+                GUILayout.Label("            <b>" + Scene.Tool.Note + "</b>", _panel);
 
             GUILayout.Space(4);
 
@@ -169,7 +170,7 @@ namespace Terraform.Play
                 Scene.ShowMarkers ? "shown" : "hidden"), _panel);
 
             GUILayout.Label(string.Format("View        <b>{0}</b>   [H] next   [L] sky   [Z] undo",
-                Scene.ViewName), _panel);
+                Scene.Rig.ViewName), _panel);
 
             GUILayout.EndArea();
 
@@ -204,7 +205,7 @@ namespace Terraform.Play
                 _bar.normal.textColor = new Color(0.86f, 0.89f, 0.93f);
             }
 
-            string keys = Scene.Doing == NativeHybridBootstrap.Job.Terraform
+            string keys = Scene.Tool.Doing == TerraformTool.Job.Terraform
                 ? "<b>LMB</b> raise   <b>RMB</b> lower   <b>1</b> sculpt   <b>2</b> flatten   " +
                   "<b>Z</b> undo   <b>Tab</b> heights   <b>G</b> grid   <b>M</b> mine"
                 : "<b>LMB</b> dig   <b>T</b> selective   <b>-/=</b> bite   <b>C</b> column   " +
@@ -229,7 +230,7 @@ namespace Terraform.Play
         void DrawHeights()
         {
             if (!Scene.ShowHeights) return;
-            if (Scene.Doing != NativeHybridBootstrap.Job.Terraform) return;
+            if (Scene.Tool.Doing != TerraformTool.Job.Terraform) return;
 
             Camera cam = Scene.Cam;
             HeightGrid g = Scene.Grid;
@@ -261,10 +262,10 @@ namespace Terraform.Play
                     Vector3 screen = cam.WorldToScreenPoint(world);
                     if (screen.z <= 0.5f) continue;
 
-                    bool target = Scene.HasTarget && vx == Scene.TargetVx && vz == Scene.TargetVz;
+                    bool target = Scene.Tool.HasTarget && vx == Scene.Tool.TargetVx && vz == Scene.Tool.TargetVz;
 
                     Color tint = target ? LabelTarget
-                               : Scene.InteractionCeded(Mathf.Min(vx, g.CellsX - 1),
+                               : Scene.World.InteractionCeded(Mathf.Min(vx, g.CellsX - 1),
                                                         Mathf.Min(vz, g.CellsZ - 1)) ? LabelCeded
                                : LabelPlain;
 

@@ -313,9 +313,9 @@ namespace Terraform.Play
             _scene.ShowPanel = false;
             _scene.ShowMarkers = false;
             _scene.ShowHeights = false;
-            _scene.StepIndex = 2;        // 0.25 m, near the 0.3 m the Unreal run raises
-            _scene.BiteSizeIndex = 0;    // 1 m bites, as the Unreal run digs
-            _scene.Selective = false;
+            _scene.Tool.StepIndex = 2;        // 0.25 m, near the 0.3 m the Unreal run raises
+            _scene.Tool.BiteSizeIndex = 0;    // 1 m bites, as the Unreal run digs
+            _scene.Tool.Selective = false;
 
             // The prototype's own 400 m suits walking; the overview needs to see the whole map.
             if (_scene.Cam != null) _scene.Cam.farClipPlane = 3000f;
@@ -324,7 +324,7 @@ namespace Terraform.Play
 
             Say("world {0} m, {1} cells, {2} x {2} terrain tiles, stages {3}, {4}; frame timing stats {5}; ready {6:0.0} s after launch, {7:0} MB, {8} span columns stored",
                 _scene.WorldMetres, _scene.Grid.CellsX, _scene.TerrainView.TilesPerSide, string.Join("/", _stages), _work,
-                FrameTimingManager.IsFeatureEnabled(), Time.realtimeSinceStartup, WorkingSetMb(), _scene.World.Spans.StoredColumns);
+                FrameTimingManager.IsFeatureEnabled(), Time.realtimeSinceStartup, WorkingSetMb(), _scene.World.Hybrid.Spans.StoredColumns);
         }
 
         // ---- tiles and edits ------------------------------------------------------------
@@ -541,14 +541,14 @@ namespace Terraform.Play
 
             _csv.AppendFormat(System.Globalization.CultureInfo.InvariantCulture,
                 "{0},{1},{2},{3},{4},{5},{6:0.00},{7:0.00},{8:0.00},{9:0.00},{10:0.00},{11},{12:0.00},{13:0.00},{14:0.00},{15:0}",
-                CurrentStage(), view, _edited, _scene.BrickCount, _scene.HoledCells, f.Frame.Count,
+                CurrentStage(), view, _edited, _scene.DugGround.BrickCount, _scene.DugGround.HoledCells, f.Frame.Count,
                 Mean(f.Frame), Pct(f.Frame, 0.5f), Pct(f.Frame, 0.95f), Pct(f.Frame, 0.99f), Max(f.Frame), Over(f.Frame, 33.3f),
                 Mean(f.Main), Mean(f.Render), Mean(f.Gpu), memoryMb);
 
             Say("[{0,4} tiles, {1}] {13} detailed tiles, {14} switches | {2} bricks, {3} holed cells | frame avg {4:0.00} p95 {5:0.00} p99 {6:0.00} max {7:0.00} ms, {8} over 33 ms | main {9:0.00} render {10:0.00} gpu {11:0.00} ms | {12:0} MB",
-                _edited, view, _scene.BrickCount, _scene.HoledCells, Mean(f.Frame), Pct(f.Frame, 0.95f), Pct(f.Frame, 0.99f),
+                _edited, view, _scene.DugGround.BrickCount, _scene.DugGround.HoledCells, Mean(f.Frame), Pct(f.Frame, 0.95f), Pct(f.Frame, 0.99f),
                 Max(f.Frame), Over(f.Frame, 33.3f), Mean(f.Main), Mean(f.Render), Mean(f.Gpu), memoryMb,
-                _scene.DetailedTiles, _scene.DetailSwitches);
+                _scene.DugGround.DetailedTiles, _scene.DugGround.DetailSwitches);
 
             if (e != null)
             {
