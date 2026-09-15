@@ -277,12 +277,7 @@ namespace Terraform.Play
 
                     ViewOverview();
                     _edits = new Edits();
-                    if (_scene.TerrainView != null)
-                    {
-                        _scene.TerrainView.LodFlushes = 0;
-                        _scene.TerrainView.LodFlushTotalMs = 0f;
-                        _scene.TerrainView.LodFlushMaxMs = 0f;
-                    }
+                    if (_scene.TerrainView != null) _scene.TerrainView.ResetLodStats();
                     Enter(Phase.Editing, now);
                     return;
                 }
@@ -439,9 +434,9 @@ namespace Terraform.Play
         {
             y = 0f;
             RaycastHit hit;
-            if (_scene.TerrainView == null || _scene.TerrainView.TerrainCollider == null) return false;
+            if (_scene.TerrainView == null) return false;
             var ray = new Ray(new Vector3(at.x, 1000f, at.z), Vector3.down);
-            if (!_scene.TerrainView.TerrainCollider.Raycast(ray, out hit, 3000f)) return false;
+            if (!_scene.TerrainView.ColliderAt(at.x, at.z).Raycast(ray, out hit, 3000f)) return false;
             y = hit.point.y;
             return true;
         }
@@ -568,7 +563,7 @@ namespace Terraform.Play
                     Mean(e.LatencyMs), Mean(e.LatencyFrames), Max(e.LatencyMs), Max(e.LatencyFrames), e.TimedOut,
                     e.LatencyMs.Count + e.TimedOut);
 
-                UnityTerrainView terrainView = _scene.TerrainView;
+                TiledTerrainView terrainView = _scene.TerrainView;
                 if (terrainView != null)
                 {
                     Say("[{0,4} tiles, edits] height writes {1}: {2} deferred LOD rebuilds, avg {3:0.000} max {4:0.000} ms",

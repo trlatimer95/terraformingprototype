@@ -4,6 +4,7 @@ using System.Text;
 using UnityEngine;
 using UnityEngine.Rendering;
 using Terraform.Core;
+using Terraform.View;
 
 namespace Terraform.Play
 {
@@ -93,6 +94,7 @@ namespace Terraform.Play
 
             yield return RaiseVertex(grid, cell, centre - 6, centre);
             yield return DigPitAndTunnel(grid, cell, centre, centre);
+            yield return SeamChecks(grid, cell, centre);
 
             Finish();
         }
@@ -196,6 +198,286 @@ namespace Terraform.Play
 
             bool tunnelClear = !Physics.CheckSphere(new Vector3(above.x, floor + 1.0f, above.z), 0.3f, ~0, QueryTriggerInteraction.Ignore);
             Check("the tunnel is open inside", tunnelClear, "solid where the tunnel was dug");
+        }
+
+        // ---- seams -------------------------------------------------------------------
+
+        /// <summary>
+        /// Where Unity Terrain tiles meet. The seam lines are the middle of the world, which is
+        /// where tile edges fall with -terrainTiles 2; with one terrain the same checks run over
+        /// ground with no seam, as the control.
+        /// </summary>
+        IEnumerator SeamChecks(HeightGrid grid, float cell, int seam)
+        {
+            TiledTerrainView view = _scene.TerrainView;
+            Say("seams: {0} x {0} terrain tiles of {1} cells, seam lines at vertex {2}", view.TilesPerSide, view.TileCells, seam);
+
+            if (view.TilesPerSide > 1)
+            {
+                int linked = 0;
+                foreach (UnityTerrainView tile in view.Tiles)
+                {
+                    Terrain t = tile.Terrain;
+                    int expected = (tile.OriginVertexX > 0 ? 1 : 0) + (tile.OriginVertexZ > 0 ? 1 : 0)
+                                 + (tile.OriginVertexX + tile.Cells < grid.CellsX ? 1 : 0) + (tile.OriginVertexZ + tile.Cells < grid.CellsZ ? 1 : 0);
+                    int actual = (t.leftNeighbor != null ? 1 : 0) + (t.bottomNeighbor != null ? 1 : 0)
+                               + (t.rightNeighbor != null ? 1 : 0) + (t.topNeighbor != null ? 1 : 0);
+                    if (actual == expected) linked++;
+                }
+                Check("every tile is linked to its neighbours", linked == view.Tiles.Count, string.Format("{0} of {1}", linked, view.Tiles.Count));
+            }
+
+            // A vertex on each seam line, raised half a metre: every tile sharing it must hold the
+            // new height, and collision on either side of the line must agree.
+            yield return RaiseOnSeam(grid, cell, seam, seam - 28, "the north-south seam");
+            yield return RaiseOnSeam(grid, cell, seam - 28, seam, "the east-west seam");
+
+            // A pit beside the seam and a tunnel driven across it.
+            int pitX = seam - 3, pitZ = seam - 60;
+            float floor = 0f;
+            yield return DigDown(grid, cell, pitX, pitZ, 3, f => floor = f);
+
+            Vector3 pitCentre = CellCentre(grid, cell, pitX, pitZ);
+            Vector3 face = new Vector3(pitCentre.x, floor + 1.0f, pitCentre.z);
+            for (int i = 0; i < 5; i++)
+            {
+                string note = _scene.ScriptedMine(face, Vector3.right);
+                Say("  seam tunnel swing {0}: {1}", i + 1, note);
+                yield return new WaitForFixedUpdate();
+            }
+            yield return null;
+
+            int stood = 0, floored = 0;
+            for (int cx = seam - 1; cx <= seam + 1; cx++)
+            {
+                Vector3 at = CellCentre(grid, cell, cx, pitZ);
+                float surface = VertexSurface.MetresAtWorld(grid, at.x, at.z);
+                List<RaycastHit> hits = HitsDown(at);
+                Say("  tunnel column {0} ({1}), surface {2:0.00} m: {3}", cx, view.TileAt(at.x, at.z).name, surface, Describe(at));
+
+                if (hits.Count > 0 && hits[0].collider is TerrainCollider && Mathf.Abs(hits[0].point.y - surface) < 0.3f) stood++;
+                foreach (RaycastHit hit in hits)
+                    if (hit.collider is MeshCollider && hit.point.y < surface - 1.5f) { floored++; break; }
+            }
+            Check("the ground stands over a tunnel crossing the seam", stood == 3, stood + " of 3 columns");
+            Check("the tunnel has a floor on both sides of the seam", floored == 3, floored + " of 3 columns");
+
+            Vector3 from = new Vector3(pitCentre.x + 0.6f, floor + 1.0f, pitCentre.z);
+            RaycastHit blocked;
+            bool clear = !Physics.SphereCast(from, 0.25f, Vector3.right, out blocked, 3.8f, ~0, QueryTriggerInteraction.Ignore);
+            Check("nothing blocks the tunnel where it crosses the seam", clear,
+                  clear ? "" : string.Format("hit {0} at x {1:0.00}", blocked.collider.GetType().Name, blocked.point.x));
+
+            // A pit across the corner where four tiles meet: the centre pit already opened cell
+            // (seam, seam); open the other three.
+            yield return DigDown(grid, cell, seam - 1, seam - 1, 2, f => { });
+            yield return DigDown(grid, cell, seam, seam - 1, 2, f => { });
+            yield return DigDown(grid, cell, seam - 1, seam, 2, f => { });
+
+            int holed = 0, holedInData = 0;
+            foreach (Vector2Int c in new[] { new Vector2Int(seam - 1, seam - 1), new Vector2Int(seam, seam - 1),
+                                              new Vector2Int(seam - 1, seam), new Vector2Int(seam, seam) })
+            {
+                Vector3 at = CellCentre(grid, cell, c.x, c.y);
+                float surface = VertexSurface.MetresAtWorld(grid, at.x, at.z);
+                List<RaycastHit> hits = HitsDown(at);
+
+                bool terrainOver = false;
+                foreach (RaycastHit hit in hits)
+                    if (hit.collider is TerrainCollider && hit.point.y > surface - 0.5f) terrainOver = true;
+                if (!terrainOver && hits.Count > 0 && hits[0].collider is MeshCollider) holed++;
+
+                UnityTerrainView tile = view.TileAt(at.x, at.z);
+                if (tile.Terrain.terrainData.IsHole(c.x - tile.OriginVertexX, c.y - tile.OriginVertexZ)) holedInData++;
+            }
+            Check("all four corner cells are open, each in its own tile", holed == 4, holed + " of 4");
+            Check("the hole mask of the tile each corner cell is in has it", holedInData == 4, holedInData + " of 4");
+
+            Vector3 corner = new Vector3(grid.Origin.x + seam * cell, 0f, grid.Origin.z + seam * cell);
+            float cornerSurface = grid.GetMetres(seam, seam);
+            Collider[] lip = Physics.OverlapCapsule(corner + Vector3.up * (cornerSurface - 1.2f), corner + Vector3.up * (cornerSurface - 0.4f),
+                                                    0.3f, ~0, QueryTriggerInteraction.Ignore);
+            int terrainAtCorner = 0;
+            foreach (Collider c in lip) if (c is TerrainCollider) terrainAtCorner++;
+            Check("no terrain collision is left at the four-tile corner", terrainAtCorner == 0, terrainAtCorner + " terrain colliders overlap");
+
+            // Collision along both seam lines, sampled on the line and just either side: a crack
+            // is a sample that hits nothing, a step one that disagrees with the heights.
+            ScanSeam(grid, cell, seam, true);
+            ScanSeam(grid, cell, seam, false);
+
+            if (!Application.isBatchMode) yield return Photographs(grid, cell, seam);
+        }
+
+        IEnumerator RaiseOnSeam(HeightGrid grid, float cell, int vx, int vz, string label)
+        {
+            Vector3 vertex = new Vector3(grid.Origin.x + vx * cell, grid.GetMetres(vx, vz), grid.Origin.z + vz * cell);
+            float before = grid.GetMetres(vx, vz);
+
+            Vector3 eye = vertex + new Vector3(-1.1f, 1.6f, -1.1f);
+            for (int i = 0; i < 5; i++)
+            {
+                Vector3 target = new Vector3(vertex.x, grid.GetMetres(vx, vz), vertex.z);
+                _scene.ScriptedTerraform(eye, (target - eye).normalized, +1);
+            }
+
+            yield return new WaitForFixedUpdate();
+            yield return null;
+
+            float after = grid.GetMetres(vx, vz);
+            int sharing = 0, agreeing = 0, collisionAgreeing = 0;
+
+            foreach (UnityTerrainView tile in _scene.TerrainView.Tiles)
+            {
+                int lx = vx - tile.OriginVertexX, lz = vz - tile.OriginVertexZ;
+                if (lx < 0 || lz < 0 || lx > tile.Cells || lz > tile.Cells) continue;
+                sharing++;
+
+                float held = tile.Terrain.terrainData.GetHeight(lx, lz) + tile.transform.position.y;
+                if (Mathf.Abs(held - after) < 0.01f) agreeing++;
+
+                // This tile's own collider, a hair inside the tile, straight down onto the vertex.
+                Vector3 inside = new Vector3(vertex.x + (lx == 0 ? 0.002f : lx == tile.Cells ? -0.002f : 0f), 1000f,
+                                             vertex.z + (lz == 0 ? 0.002f : lz == tile.Cells ? -0.002f : 0f));
+                RaycastHit hit;
+                if (tile.TerrainCollider.Raycast(new Ray(inside, Vector3.down), out hit, 3000f) && Mathf.Abs(hit.point.y - after) < 0.03f)
+                    collisionAgreeing++;
+            }
+
+            Say("raise on {0}, vertex ({1}, {2}): {3:0.00} -> {4:0.00} m, shared by {5} tile(s), {6} hold it, {7} collide at it",
+                label, vx, vz, before, after, sharing, agreeing, collisionAgreeing);
+
+            Check("a raise on " + label + " changed the data", after - before > 0.2f, "");
+            Check("every tile sharing a raised vertex on " + label + " holds its height", agreeing == sharing && sharing > 0,
+                  string.Format("{0} of {1}", agreeing, sharing));
+            Check("collision agrees on both sides of " + label, collisionAgreeing == sharing && sharing > 0,
+                  string.Format("{0} of {1}", collisionAgreeing, sharing));
+        }
+
+        IEnumerator DigDown(HeightGrid grid, float cell, int cx, int cz, int bites, System.Action<float> floor)
+        {
+            Vector3 at = CellCentre(grid, cell, cx, cz);
+            for (int i = 0; i < bites; i++)
+            {
+                float bottom = TopHeight(at);
+                _scene.ScriptedMine(new Vector3(at.x + 0.01f, bottom + 1.6f, at.z), Vector3.down);
+                yield return new WaitForFixedUpdate();
+            }
+            yield return null;
+            floor(TopHeight(at));
+        }
+
+        void ScanSeam(HeightGrid grid, float cell, int seam, bool alongZ)
+        {
+            int cracks = 0, steps = 0, samples = 0;
+            float worst = 0f;
+            float line = (alongZ ? grid.Origin.x : grid.Origin.z) + seam * cell;
+
+            for (float d = 1f; d < grid.CellsX * cell - 1f; d += 0.37f)
+            {
+                float along = (alongZ ? grid.Origin.z : grid.Origin.x) + d;
+
+                // Not over dug ground, where the surface is supposed to be open.
+                int alongCell = Mathf.FloorToInt(d / cell);
+                bool dug = false;
+                for (int k = -2; k <= 2 && !dug; k++)
+                    for (int side = -2; side <= 1 && !dug; side++)
+                    {
+                        int a = Mathf.Clamp(alongCell + k, 0, grid.CellsX - 1), b = Mathf.Clamp(seam + side, 0, grid.CellsX - 1);
+                        dug = alongZ ? _scene.InteractionCeded(b, a) : _scene.InteractionCeded(a, b);
+                    }
+                if (dug) continue;
+
+                foreach (float offset in new[] { -0.002f, 0f, 0.002f })
+                {
+                    float x = alongZ ? line + offset : along;
+                    float z = alongZ ? along : line + offset;
+                    float expected = VertexSurface.MetresAtWorld(grid, x, z);
+
+                    samples++;
+                    List<RaycastHit> hits = HitsDown(new Vector3(x, 0f, z));
+                    if (hits.Count == 0 || !(hits[0].collider is TerrainCollider)) { cracks++; continue; }
+
+                    float error = Mathf.Abs(hits[0].point.y - expected);
+                    worst = Mathf.Max(worst, error);
+                    if (error > 0.03f) steps++;
+                }
+            }
+
+            string name = alongZ ? "the north-south seam line" : "the east-west seam line";
+            Say("scan along {0}: {1} samples, {2} with no terrain under them, {3} off the heights by more than 3 cm, worst {4:0.000} m",
+                name, samples, cracks, steps, worst);
+            Check("no cracks along " + name, cracks == 0, cracks + " samples fell through");
+            Check("no steps along " + name, steps == 0, steps + " samples off");
+        }
+
+        static Vector3 CellCentre(HeightGrid grid, float cell, int cx, int cz)
+        {
+            return new Vector3(grid.Origin.x + (cx + 0.5f) * cell, 0f, grid.Origin.z + (cz + 0.5f) * cell);
+        }
+
+        // ---- pictures (with graphics only) --------------------------------------------------
+
+        IEnumerator Photographs(HeightGrid grid, float cell, int seam)
+        {
+            _scene.HoldPlayer = true;
+            _scene.ShowPanel = false;
+            _scene.ShowMarkers = false;
+            _scene.ShowHeights = false;
+            if (_scene.Cam != null) _scene.Cam.farClipPlane = 2000f;
+
+            Vector3 corner = new Vector3(grid.Origin.x + seam * cell, grid.GetMetres(seam, seam), grid.Origin.z + seam * cell);
+            string tiles = _scene.TerrainView.TilesPerSide + "x";
+
+            yield return Photograph(corner + new Vector3(-5f, 6f, -5f), corner, "seam_" + tiles + "_corner_pit");
+
+            Vector3 tunnel = new Vector3(grid.Origin.x + seam * cell, grid.GetMetres(seam, seam - 60), grid.Origin.z + (seam - 60 + 0.5f) * cell);
+            yield return Photograph(tunnel + new Vector3(-6f, 5f, -6f), tunnel, "seam_" + tiles + "_tunnel_crossing");
+
+            // Far along a seam with detail forced down, where unstitched tiles would show cracks.
+            _scene.TerrainView.PixelError = 60f;
+            Vector3 start = new Vector3(grid.Origin.x + seam * cell, grid.GetMetres(seam, 0) + 25f, grid.Origin.z - 30f);
+            yield return Photograph(start, start + new Vector3(0f, -12f, 120f), "seam_" + tiles + "_far_seam_low_detail");
+            _scene.TerrainView.PixelError = 5f;
+        }
+
+        IEnumerator Photograph(Vector3 eye, Vector3 look, string name)
+        {
+            for (int i = 0; i < 20; i++)
+            {
+                _scene.Cam.transform.SetPositionAndRotation(eye, Quaternion.LookRotation(look - eye));
+                yield return null;
+            }
+
+            yield return new WaitForEndOfFrame();
+
+            int w = Screen.width, h = Screen.height;
+            var tex = new Texture2D(w, h, TextureFormat.RGB24, false);
+            tex.ReadPixels(new Rect(0, 0, w, h), 0, 0);
+            tex.Apply(false);
+            Color32[] pixels = tex.GetPixels32();
+            Destroy(tex);
+
+            string dir = System.IO.Path.GetFullPath(System.IO.Path.Combine(Application.dataPath, "..", "Smoke"));
+            System.IO.Directory.CreateDirectory(dir);
+            string path = System.IO.Path.Combine(dir, name + ".ppm");
+
+            using (var stream = new System.IO.FileStream(path, System.IO.FileMode.Create))
+            {
+                byte[] header = Encoding.ASCII.GetBytes("P6\n" + w + " " + h + "\n255\n");
+                stream.Write(header, 0, header.Length);
+                var row = new byte[w * 3];
+                for (int y = h - 1; y >= 0; y--)
+                {
+                    for (int x = 0; x < w; x++)
+                    {
+                        Color32 c = pixels[y * w + x];
+                        row[x * 3] = c.r; row[x * 3 + 1] = c.g; row[x * 3 + 2] = c.b;
+                    }
+                    stream.Write(row, 0, row.Length);
+                }
+            }
+            Say("photograph {0}", path);
         }
 
         // ---- probes --------------------------------------------------------------

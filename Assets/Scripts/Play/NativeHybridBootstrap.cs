@@ -227,7 +227,7 @@ namespace Terraform.Play
 
         public HybridWorld World { get { return _world; } }
         public HeightGrid Grid { get { return _grid; } }
-        public UnityTerrainView TerrainView { get { return _terrain; } }
+        public TiledTerrainView TerrainView { get { return _terrain; } }
         public Camera Cam { get { return _cam; } }
         public float BiteSize { get { return BiteSizes[Mathf.Clamp(BiteSizeIndex, 0, BiteSizes.Length - 1)]; } }
         public int StepUnits { get { return StepChoices[Mathf.Clamp(StepIndex, 0, StepChoices.Length - 1)]; } }
@@ -256,7 +256,7 @@ namespace Terraform.Play
             float wx = _grid.Origin.x + (TargetCx + 0.5f) * CellSize;
             float wz = _grid.Origin.z + (TargetCz + 0.5f) * CellSize;
 
-            string dominant = TerrainImport.DominantOn(_terrain.Terrain, _drawnAlpha, wx, wz);
+            string dominant = DominantAt(wx, wz);
             if (string.IsNullOrEmpty(dominant)) return "surface unpainted here";
 
             int colX = Mathf.Clamp(TargetCx * _world.ColumnsPerCell, 0, _world.Spans.ColumnsX - 1);
@@ -305,7 +305,7 @@ namespace Terraform.Play
 
         HeightGrid _grid;
         HybridWorld _world;
-        UnityTerrainView _terrain;
+        TiledTerrainView _terrain;
         CommandLog _log;
 
         GameObject _spanRoot;
@@ -345,6 +345,9 @@ namespace Terraform.Play
         float PortalX, PortalZ, PortalFloor;
 
         static readonly Color GroundColour = new Color(0.36f, 0.44f, 0.28f);
+
+        /// <summary>Unity Terrain tiles per side; -terrainTiles N. One terrain unless asked.</summary>
+        [System.NonSerialized] public int TerrainTilesPerSide = 1;
 
         /// <summary>Keeps the player controller off, for runs that place the camera themselves.</summary>
         [System.NonSerialized] public bool HoldPlayer;
@@ -393,6 +396,13 @@ namespace Terraform.Play
                                System.Globalization.CultureInfo.InvariantCulture, out size))
             {
                 WorldMetres = size;
+            }
+
+            int tilesArg = System.Array.IndexOf(args, "-terrainTiles");
+            int tiles;
+            if (tilesArg >= 0 && tilesArg + 1 < args.Length && int.TryParse(args[tilesArg + 1], out tiles) && tiles > 0)
+            {
+                TerrainTilesPerSide = tiles;
             }
 
             SpanMeshBuilder.Surface = null;
@@ -829,7 +839,7 @@ namespace Terraform.Play
             // Digging on open ground follows the surface; digging into a face does not. The
             // ray says which: a swing that hit the terrain came from above, one that hit a
             // brick is already underground.
-            bool fromSurface = hit.collider == (Collider)_terrain.TerrainCollider;
+            bool fromSurface = _terrain.OwnsCollider(hit.collider);
 
             float removed = _world.Mine(at, footprint, bite, target, Selective, fromSurface);
 
@@ -1118,7 +1128,7 @@ namespace Terraform.Play
 
             _grid = new HeightGrid(cells, cells, CellSize, origin, StartHeight);
 
-            if (!UnityTerrainView.SupportsGrid(_grid))
+            if (!TiledTerrainView.SupportsGrid(_grid, TerrainTilesPerSide))
             {
                 Debug.LogErrorFormat(
                     "[NativeHybrid] {0} samples across gives a heightmap resolution of {1}, " +
@@ -1141,8 +1151,8 @@ namespace Terraform.Play
             var root = new GameObject("NativeTerrain");
             root.transform.SetParent(transform, false);
 
-            _terrain = root.AddComponent<UnityTerrainView>();
-            _terrain.Initialise(_grid, TerrainHeightRange, GroundColour);
+            _terrain = root.AddComponent<TiledTerrainView>();
+            _terrain.Initialise(_grid, TerrainHeightRange, GroundColour, TerrainTilesPerSide);
 
             ApplyDiffuse();
         }
@@ -1198,7 +1208,14 @@ namespace Terraform.Play
             // The surface is a Unity Terrain, so it can blend the source layers itself at
             // their own tiling, with their normal maps, and no custom shader. Baking is only
             // necessary where one mesh means one material -- which is the span bricks, below.
-            bool splat = TerrainImport.ApplyLayers(_terrain.Terrain, _source, SampleOrigin, SampleStride);
+            // Per tile, each sampling the source where that tile sits.
+            bool splat = true;
+            foreach (UnityTerrainView tile in _terrain.Tiles)
+            {
+                Vector3 offset = tile.transform.position - _grid.Origin;
+                splat &= TerrainImport.ApplyLayers(tile.Terrain, _source,
+                                                   SampleOrigin + new Vector2(offset.x, offset.z) * SampleStride, SampleStride);
+            }
 
             _surfaceTexture = TerrainImport.BakeDiffuse(
                 _source, SampleOrigin, SampleStride,
@@ -1227,12 +1244,28 @@ namespace Terraform.Play
         /// <summary>Read back what actually ended up painted on our terrain.</summary>
         void CacheDrawnSplat()
         {
-            if (_terrain == null || _terrain.Terrain == null) return;
+            if (_terrain == null) return;
 
-            TerrainData d = _terrain.Terrain.terrainData;
-            if (d == null || d.terrainLayers == null || d.terrainLayers.Length == 0) return;
+            _drawnAlphaByTile.Clear();
+            foreach (UnityTerrainView tile in _terrain.Tiles)
+            {
+                TerrainData d = tile.Terrain.terrainData;
+                if (d == null || d.terrainLayers == null || d.terrainLayers.Length == 0) continue;
+                _drawnAlphaByTile[tile.Terrain] = d.GetAlphamaps(0, 0, d.alphamapWidth, d.alphamapHeight);
+            }
 
-            _drawnAlpha = d.GetAlphamaps(0, 0, d.alphamapWidth, d.alphamapHeight);
+            // Kept for the checks that only ask whether any splat was read.
+            if (_drawnAlphaByTile.Count > 0) _drawnAlpha = _drawnAlphaByTile[_terrain.Terrain];
+        }
+
+        readonly Dictionary<Terrain, float[,,]> _drawnAlphaByTile = new Dictionary<Terrain, float[,,]>();
+
+        /// <summary>The dominant painted layer at a world position, read from whichever tile is there.</summary>
+        string DominantAt(float wx, float wz)
+        {
+            Terrain tile = _terrain.TerrainAt(wx, wz);
+            float[,,] alpha;
+            return _drawnAlphaByTile.TryGetValue(tile, out alpha) ? TerrainImport.DominantOn(tile, alpha, wx, wz) : string.Empty;
         }
 
         /// <summary>
@@ -1434,7 +1467,7 @@ namespace Terraform.Play
             float wx = _world.Spans.WorldX(colX) + _world.Spans.ColumnSize * 0.5f;
             float wz = _world.Spans.WorldZ(colZ) + _world.Spans.ColumnSize * 0.5f;
 
-            string dominant = TerrainImport.DominantOn(_terrain.Terrain, _drawnAlpha, wx, wz);
+            string dominant = DominantAt(wx, wz);
             if (string.IsNullOrEmpty(dominant)) return normal;
 
             LastProfileName = dominant;
@@ -1990,7 +2023,7 @@ namespace Terraform.Play
             if (_world.BrickCeded(bx, bz) && _bricks.TryGetValue(_world.BrickIndex(bx, bz), out brick))
                 _player.TerrainCollider = brick.Collider;
             else
-                _player.TerrainCollider = _terrain.TerrainCollider;
+                _player.TerrainCollider = _terrain.ColliderAt(p.x, p.z);
         }
 
         void UpdateLamp()

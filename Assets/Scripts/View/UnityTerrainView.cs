@@ -61,6 +61,15 @@ namespace Terraform.View
         }
 
         HeightGrid _grid;
+
+        // The part of the grid this terrain draws: vertex (_ox, _oz) is its corner, _cells across.
+        // The whole grid unless it is one tile of several.
+        int _ox, _oz, _cells;
+
+        public int OriginVertexX { get { return _ox; } }
+        public int OriginVertexZ { get { return _oz; } }
+        public int Cells { get { return _cells; } }
+
         TerrainData _data;
         TerrainLayer _layer;
         Texture2D _texture;
@@ -84,8 +93,22 @@ namespace Terraform.View
 
         public bool Initialise(HeightGrid grid, float heightRange, Color surfaceColour)
         {
+            return Initialise(grid, heightRange, surfaceColour, 0, 0, grid.CellsX);
+        }
+
+        /// <summary>
+        /// A square of the grid, <paramref name="cells"/> across from vertex (originVertexX,
+        /// originVertexZ): one tile of a larger world. The terrain is placed where that square is,
+        /// and every edit and hole is taken in whole-grid coordinates and mapped into it.
+        /// </summary>
+        public bool Initialise(HeightGrid grid, float heightRange, Color surfaceColour,
+                               int originVertexX, int originVertexZ, int cells)
+        {
             _grid = grid;
             _heightRange = heightRange;
+            _ox = originVertexX;
+            _oz = originVertexZ;
+            _cells = cells;
 
             string[] args = System.Environment.GetCommandLineArgs();
             int at = System.Array.IndexOf(args, "-heightWrite");
@@ -97,7 +120,9 @@ namespace Terraform.View
             }
             Debug.Log("[UnityTerrainView] height writes: " + Mode);
 
-            if (!SupportsGrid(grid))
+            bool squareOfGrid = cells >= 32 && (cells & (cells - 1)) == 0 && originVertexX >= 0 && originVertexZ >= 0
+                                && originVertexX + cells <= grid.CellsX && originVertexZ + cells <= grid.CellsZ;
+            if (!squareOfGrid)
             {
                 Debug.LogError(string.Format(
                     "UnityTerrainView needs a square 2^n+1 vertex grid; got {0}x{1}. " +
@@ -111,8 +136,8 @@ namespace Terraform.View
             _data.name = "P0 TerrainData (runtime, unsaved)";
 
             // Order matters: assigning heightmapResolution resets size back to default.
-            _data.heightmapResolution = grid.VertsX;
-            _data.size = new Vector3(grid.CellsX * grid.CellSize, heightRange, grid.CellsZ * grid.CellSize);
+            _data.heightmapResolution = _cells + 1;
+            _data.size = new Vector3(_cells * grid.CellSize, heightRange, _cells * grid.CellSize);
 
             // A terrain with no layers falls back to a render path that ignores the holes
             // texture, so holes silently do nothing. One flat layer puts it on the real
@@ -129,9 +154,9 @@ namespace Terraform.View
             TerrainCollider = gameObject.AddComponent<TerrainCollider>();
             TerrainCollider.terrainData = _data;
 
-            transform.position = grid.Origin;
+            transform.position = grid.Origin + new Vector3(_ox * grid.CellSize, 0f, _oz * grid.CellSize);
 
-            _heights = new float[grid.VertsZ, grid.VertsX];
+            _heights = new float[_cells + 1, _cells + 1];
 
             // Size the holes map from Unity rather than assuming it matches the cell grid.
             // It is normally heightmapResolution-1, but assuming that and being wrong makes
@@ -148,7 +173,7 @@ namespace Terraform.View
                 "[UnityTerrainView] ready\n" +
                 "  cells {0}x{1}   heightmapResolution {2}   holesResolution {3}\n" +
                 "  shader = {4}   holes renderable = {5}",
-                grid.CellsX, grid.CellsZ, _data.heightmapResolution, _holesRes,
+                _cells, _cells, _data.heightmapResolution, _holesRes,
                 ShaderName ?? "null", HolesRenderable));
 
             return true;
@@ -225,12 +250,12 @@ namespace Terraform.View
             // only because heightRange is small; at 600 m the quantisation would be ~9 mm.
             float inv = 1f / _heightRange;
 
-            for (int vz = 0; vz < _grid.VertsZ; vz++)
+            for (int vz = 0; vz <= _cells; vz++)
             {
-                for (int vx = 0; vx < _grid.VertsX; vx++)
+                for (int vx = 0; vx <= _cells; vx++)
                 {
                     // Terrain's array is indexed [z, x], not [x, z].
-                    _heights[vz, vx] = Mathf.Clamp01(_grid.GetMetres(vx, vz) * inv);
+                    _heights[vz, vx] = Mathf.Clamp01(_grid.GetMetres(_ox + vx, _oz + vz) * inv);
                 }
             }
 
@@ -248,10 +273,12 @@ namespace Terraform.View
         {
             if (!Valid) return;
 
-            vx0 = Mathf.Max(0, vx0);
-            vz0 = Mathf.Max(0, vz0);
-            vx1 = Mathf.Min(_grid.VertsX - 1, vx1);
-            vz1 = Mathf.Min(_grid.VertsZ - 1, vz1);
+            // Only the part of the rectangle this terrain draws. A seam vertex belongs to both tiles
+            // either side of it, so each writes it.
+            vx0 = Mathf.Max(_ox, vx0);
+            vz0 = Mathf.Max(_oz, vz0);
+            vx1 = Mathf.Min(_ox + _cells, vx1);
+            vz1 = Mathf.Min(_oz + _cells, vz1);
             if (vx1 < vx0 || vz1 < vz0) return;
 
             var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -265,11 +292,11 @@ namespace Terraform.View
 
             if (Mode == HeightWrite.Immediate)
             {
-                _data.SetHeights(vx0, vz0, region);
+                _data.SetHeights(vx0 - _ox, vz0 - _oz, region);
             }
             else
             {
-                _data.SetHeightsDelayLOD(vx0, vz0, region);
+                _data.SetHeightsDelayLOD(vx0 - _ox, vz0 - _oz, region);
                 if (!_lodPending) _lodPendingSince = Time.unscaledTime;
                 _lodPending = true;
             }
@@ -290,10 +317,12 @@ namespace Terraform.View
         public void SetHole(int cx, int cz, bool solid)
         {
             if (!Valid) return;
-            if (cx < 0 || cz < 0 || cx >= _grid.CellsX || cz >= _grid.CellsZ) return;
+            cx -= _ox;
+            cz -= _oz;
+            if (cx < 0 || cz < 0 || cx >= _cells || cz >= _cells) return;
 
-            int hx = Mathf.Clamp(cx * _holesRes / _grid.CellsX, 0, _holesRes - 1);
-            int hz = Mathf.Clamp(cz * _holesRes / _grid.CellsZ, 0, _holesRes - 1);
+            int hx = Mathf.Clamp(cx * _holesRes / _cells, 0, _holesRes - 1);
+            int hz = Mathf.Clamp(cz * _holesRes / _cells, 0, _holesRes - 1);
 
             if (_solid[hz, hx] == solid) return;
 
@@ -351,11 +380,13 @@ namespace Terraform.View
         public bool ToggleHole(int cx, int cz)
         {
             if (!Valid) return false;
-            if (cx < 0 || cz < 0 || cx >= _grid.CellsX || cz >= _grid.CellsZ) return false;
+            cx -= _ox;
+            cz -= _oz;
+            if (cx < 0 || cz < 0 || cx >= _cells || cz >= _cells) return false;
 
             // Identity when holesResolution == cell count, which is the expected case.
-            int hx = Mathf.Clamp(cx * _holesRes / _grid.CellsX, 0, _holesRes - 1);
-            int hz = Mathf.Clamp(cz * _holesRes / _grid.CellsZ, 0, _holesRes - 1);
+            int hx = Mathf.Clamp(cx * _holesRes / _cells, 0, _holesRes - 1);
+            int hz = Mathf.Clamp(cz * _holesRes / _cells, 0, _holesRes - 1);
 
             _solid[hz, hx] = !_solid[hz, hx];
 
@@ -394,7 +425,7 @@ namespace Terraform.View
                 "  wrote sample [{4},{5}] -> IsHole readback = {6}\n" +
                 "  materialTemplate = {7}   shader = {8}\n" +
                 "  Terrain.enabled = {9}   TerrainCollider.enabled = {10}",
-                _grid.CellsX, _grid.CellsZ, _data.heightmapResolution, _holesRes,
+                _cells, _cells, _data.heightmapResolution, _holesRes,
                 hx, hz, _data.IsHole(hx, hz),
                 m == null ? "null (Unity built-in default)" : m.name,
                 m == null || m.shader == null ? "-" : m.shader.name,
@@ -435,7 +466,8 @@ namespace Terraform.View
 
             _layer.diffuseTexture = imported ? diffuse : _texture;
             _layer.tileSize = imported ? new Vector2(spanX, spanZ) : new Vector2(4f, 4f);
-            _layer.tileOffset = Vector2.zero;
+            // One texture across the whole world: a tile shows the part of it where the tile is.
+            _layer.tileOffset = imported ? new Vector2(_ox * _grid.CellSize, _oz * _grid.CellSize) : Vector2.zero;
 
             // Reassigning the array is what makes the terrain pick the change up.
             if (_data != null) _data.terrainLayers = new[] { _layer };
