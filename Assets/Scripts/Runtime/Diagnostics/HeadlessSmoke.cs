@@ -233,7 +233,7 @@ namespace Terraform.Play
             yield return RaiseOnSeam(grid, cell, seam - 28, seam, "the east-west seam");
 
             // A pit beside the seam and a tunnel driven across it.
-            int pitX = seam - 3, pitZ = seam - 60;
+            int pitX = seam - 3, pitZ = LevelRowAcrossSeam(grid, cell, seam, pitX);
             float floor = 0f;
             yield return DigDown(grid, cell, pitX, pitZ, 3, f => floor = f);
 
@@ -352,6 +352,40 @@ namespace Terraform.Play
                   string.Format("{0} of {1}", agreeing, sharing));
             Check("collision agrees on both sides of " + label, collisionAgreeing == sharing && sharing > 0,
                   string.Format("{0} of {1}", collisionAgreeing, sharing));
+        }
+
+        /// <summary>
+        /// A row south of the seam corner where the ground is level from the pit to past the seam.
+        ///
+        /// The tunnel is driven straight across at a fixed height, a metre or two down. On a hillside
+        /// that height comes out of the ground on the downhill side, and the check would be testing the
+        /// slope rather than the seam. Generated terrain is rarely level for long, so look along the
+        /// seam for somewhere that is.
+        /// </summary>
+        int LevelRowAcrossSeam(HeightGrid grid, float cell, int seam, int pitX)
+        {
+            const int preferred = 60;
+            const float tolerance = 0.4f;
+
+            for (int back = preferred; back < preferred + 400 && seam - back > 1; back++)
+            {
+                int cz = seam - back;
+                float low = float.MaxValue, high = float.MinValue;
+                for (int cx = pitX - 1; cx <= seam + 2; cx++)
+                {
+                    Vector3 at = CellCentre(grid, cell, cx, cz);
+                    float h = VertexSurface.MetresAtWorld(grid, at.x, at.z);
+                    low = Mathf.Min(low, h);
+                    high = Mathf.Max(high, h);
+                }
+
+                if (high - low > tolerance) continue;
+                if (back != preferred) Say("  seam tunnel moved to row {0}, where the ground across the seam is level to {1:0.00} m", cz, high - low);
+                return cz;
+            }
+
+            Say("  no level row across the seam; the tunnel check runs on a slope");
+            return seam - preferred;
         }
 
         IEnumerator DigDown(HeightGrid grid, float cell, int cx, int cz, int bites, System.Action<float> floor)
