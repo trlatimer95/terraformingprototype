@@ -29,6 +29,7 @@ namespace Terraform.View
         public const string Unlit = "Unlit";
         public const string TerrainSurface = "Terrain";
         public const string Sky = "Sky";
+        public const string Water = "Water";
 
         /// <summary>
         /// A fresh material for the given role. Prefers the Resources asset, falls back to
@@ -88,6 +89,11 @@ namespace Terraform.View
 
         // Procedural first: it needs no textures, so the build ships no sky art at all.
         // The cubemap variants are only here so a hand-authored Sky.mat still resolves.
+        public static string[] WaterShaders
+        {
+            get { return new[] { "Terraform/Water" }; }
+        }
+
         public static string[] SkyShaders
         {
             get { return new[] { "Skybox/Procedural", "Skybox/Cubemap", "Skybox/6 Sided" }; }

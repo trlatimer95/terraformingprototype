@@ -24,6 +24,32 @@ namespace Terraform.View
         /// <summary>The paint flattened to one texture: skin for intact ground the spans draw.</summary>
         public Texture2D SurfaceDiffuse;
 
+        /// <summary>Where the source's trees stand; see <see cref="WorldTrees"/>. Null when it had none.</summary>
+        public TextAsset Trees;
+        public GameObject[] TreePrefabs;
+        public float[] TreeBendFactors;
+
+        /// <summary>Grass and other details; see <see cref="WorldDetails"/>. Null when the source had none.</summary>
+        public TextAsset Details;
+        public WorldDetails.Kind[] DetailKinds;
+        public DetailScatterMode DetailScatterMode;
+        public int DetailPatchResolution;
+        public float WavingGrassStrength = 0.5f;
+        public float WavingGrassAmount = 0.5f;
+        public float WavingGrassSpeed = 0.5f;
+        public Color WavingGrassTint = Color.white;
+
+        /// <summary>Whether the world has a sea, and its level in this world's metres (after the height offset).</summary>
+        /// <summary>Where the player starts, if the source scene had a Player Spawn when this was baked.</summary>
+        [Header("Spawn")]
+        public bool HasSpawn;
+        public Vector3 Spawn;
+        public float SpawnYaw;
+
+        [Header("Water")]
+        public bool HasSea;
+        public float SeaLevel;
+
         [Header("Baked from (for reading)")]
         public string SourceScene;
         public float WorldMetres;
@@ -31,6 +57,11 @@ namespace Terraform.View
         public int SplatResolution;
         public float HeightOffset;
         public float HeightRange;
+        public Vector2 SampleOrigin;
+        public float SampleStride;
+        public float SampleFloorMetres;
+        public int TreeCount;
+        public int DetailResolution;
         public string BakedAt;
 
         public static WorldBake Find(string name)

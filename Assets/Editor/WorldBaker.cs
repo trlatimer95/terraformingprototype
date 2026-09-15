@@ -48,6 +48,25 @@ namespace Terraform.EditorTools
             public int DiffuseResolution;
         }
 
+        [MenuItem("Terraform/Add Player Spawn")]
+        static void AddSpawn()
+        {
+            PlayerSpawn spawn = PlayerSpawn.Find();
+            if (spawn == null)
+            {
+                var go = new GameObject("Player Spawn");
+                spawn = go.AddComponent<PlayerSpawn>();
+                Undo.RegisterCreatedObjectUndo(go, "Add Player Spawn");
+
+                SceneView view = SceneView.lastActiveSceneView;
+                if (view != null) go.transform.position = view.pivot;
+                spawn.DropToGround();
+            }
+
+            Selection.activeGameObject = spawn.gameObject;
+            if (SceneView.lastActiveSceneView != null) SceneView.lastActiveSceneView.FrameSelected();
+        }
+
         [MenuItem("Terraform/Bake World From Open Scene")]
         static void BakeFromMenu()
         {
@@ -128,6 +147,21 @@ namespace Terraform.EditorTools
                 s.Stride = scene.SampleStride;
                 s.FloorMetres = scene.SampleFloorMetres;
                 s.DiffuseResolution = scene.DiffuseResolution;
+
+                // A scene already pointed at a baked world bakes that world again, the way it was baked,
+                // rather than a window the size of the component's live-sampling defaults.
+                WorldBake existing = string.IsNullOrEmpty(scene.BakedWorld) ? null : WorldBake.Find(scene.BakedWorld);
+                if (existing != null)
+                {
+                    s.Name = existing.name;
+                    s.WorldMetres = existing.WorldMetres;
+                    s.CellSize = existing.CellSize;
+                    s.SplatResolution = existing.SplatResolution;
+                    s.SampleOrigin = existing.SampleOrigin;
+                    if (existing.SampleStride > 0f) s.Stride = existing.SampleStride;
+                    if (existing.SampleFloorMetres > 0f) s.FloorMetres = existing.SampleFloorMetres;
+                    if (existing.SurfaceDiffuse != null) s.DiffuseResolution = existing.SurfaceDiffuse.width;
+                }
             }
 
             return s;
@@ -155,7 +189,9 @@ namespace Terraform.EditorTools
             }
 
             float stride = Mathf.Max(0.01f, settings.Stride);
-            var origin = new Vector3(-settings.WorldMetres * 0.5f, 0f, -settings.WorldMetres * 0.5f);
+            // Where the source's window starts, so the baked world has the same coordinates as the terrain it
+            // came from: anything placed on the source (a spawn, later objects) lands in the same place.
+            var origin = new Vector3(settings.SampleOrigin.x, 0f, settings.SampleOrigin.y);
             float span = cells * settings.CellSize;
 
             Debug.LogFormat("[WorldBaker] baking '{0}': {1} source tile(s) spanning {2} to {3}, into {4} m at {5} m spacing, sample origin {6}, stride {7}",
@@ -233,6 +269,126 @@ namespace Terraform.EditorTools
             }
             long paintMs = watch.ElapsedMilliseconds;
 
+            // ---- trees: prototypes combined by prefab across tiles, positions moved into the world
+            Progress("trees", 0.7f);
+            var treePrefabs = new List<GameObject>();
+            var treeBends = new List<float>();
+            var trees = new List<WorldTrees.Tree>();
+
+            foreach (Terrain tile in src.Tiles)
+            {
+                TerrainData td = tile.terrainData;
+                TreePrototype[] protos = td.treePrototypes;
+                var map = new int[protos.Length];
+                for (int i = 0; i < protos.Length; i++)
+                {
+                    map[i] = protos[i].prefab == null ? -1 : treePrefabs.IndexOf(protos[i].prefab);
+                    if (protos[i].prefab != null && map[i] < 0)
+                    {
+                        map[i] = treePrefabs.Count;
+                        treePrefabs.Add(protos[i].prefab);
+                        treeBends.Add(protos[i].bendFactor);
+                    }
+                }
+
+                Vector3 tileOrigin = tile.transform.position;
+                Vector3 tileSize = td.size;
+                foreach (TreeInstance ti in td.treeInstances)
+                {
+                    if (ti.prototypeIndex < 0 || ti.prototypeIndex >= map.Length || map[ti.prototypeIndex] < 0) continue;
+
+                    float x = origin.x + (tileOrigin.x + ti.position.x * tileSize.x - settings.SampleOrigin.x) / stride;
+                    float z = origin.z + (tileOrigin.z + ti.position.z * tileSize.z - settings.SampleOrigin.y) / stride;
+                    if (x < origin.x || z < origin.z || x >= origin.x + span || z >= origin.z + span) continue;
+
+                    trees.Add(new WorldTrees.Tree
+                    {
+                        X = x, Z = z,
+                        Width = ti.widthScale, Height = ti.heightScale, Rotation = ti.rotation,
+                        Prototype = (ushort)map[ti.prototypeIndex],
+                        Colour = ti.color,
+                    });
+                }
+            }
+
+            // ---- details: kinds combined across tiles, density resampled to one world-wide map per kind
+            Progress("grass", 0.75f);
+            var kinds = new List<WorldDetails.Kind>();
+            var kindMaps = new Dictionary<Terrain, int[]>();
+            int detailTexelsPerTile = 0;
+            TerrainData firstDetails = null;
+
+            foreach (Terrain tile in src.Tiles)
+            {
+                TerrainData td = tile.terrainData;
+                DetailPrototype[] protos = td.detailPrototypes;
+                var map = new int[protos.Length];
+                for (int i = 0; i < protos.Length; i++)
+                {
+                    WorldDetails.Kind kind = WorldDetails.Kind.From(protos[i]);
+                    map[i] = kinds.FindIndex(k => k.SameAs(kind));
+                    if (map[i] < 0)
+                    {
+                        map[i] = kinds.Count;
+                        kinds.Add(kind);
+                    }
+                }
+                kindMaps[tile] = map;
+
+                if (protos.Length > 0 && firstDetails == null)
+                {
+                    firstDetails = td;
+                    detailTexelsPerTile = td.detailResolution;
+                }
+            }
+
+            WorldDetails.Maps details = null;
+            int clamped = 0;
+            if (kinds.Count > 0)
+            {
+                // As fine as the source: its texels per metre, across the whole world.
+                float texelsPerMetre = detailTexelsPerTile / firstDetails.size.x * stride;
+                int d = Mathf.Clamp(Mathf.ClosestPowerOfTwo(Mathf.RoundToInt(texelsPerMetre * span)), 16, 8192);
+                details = new WorldDetails.Maps { Resolution = d, Layers = kinds.Count, Values = new byte[kinds.Count * d * d] };
+
+                var cache = new Dictionary<Terrain, int[][,]>();
+                for (int z = 0; z < d; z++)
+                {
+                    float wz = settings.SampleOrigin.y + (z + 0.5f) / d * span * stride;
+                    for (int x = 0; x < d; x++)
+                    {
+                        float wx = settings.SampleOrigin.x + (x + 0.5f) / d * span * stride;
+                        Terrain tile = SourceTileAt(src, wx, wz);
+                        if (tile == null) continue;
+
+                        TerrainData td = tile.terrainData;
+                        int[] map = kindMaps[tile];
+                        if (map.Length == 0) continue;
+
+                        int[][,] densities;
+                        if (!cache.TryGetValue(tile, out densities))
+                        {
+                            densities = new int[map.Length][,];
+                            for (int k = 0; k < map.Length; k++) densities[k] = td.GetDetailLayer(0, 0, td.detailResolution, td.detailResolution, k);
+                            cache[tile] = densities;
+                        }
+
+                        int res = td.detailResolution;
+                        Vector3 o = tile.transform.position;
+                        int sx = Mathf.Clamp(Mathf.FloorToInt((wx - o.x) / td.size.x * res), 0, res - 1);
+                        int sz = Mathf.Clamp(Mathf.FloorToInt((wz - o.z) / td.size.z * res), 0, res - 1);
+
+                        for (int k = 0; k < map.Length; k++)
+                        {
+                            int v = densities[k][sz, sx];
+                            if (v > 255) { v = 255; clamped++; }
+                            int at = details.Index(map[k], x, z);
+                            details.Values[at] = (byte)Mathf.Max(details.Values[at], v);
+                        }
+                    }
+                }
+            }
+
             // ---- files
             Progress("saving", 0.8f);
             Directory.CreateDirectory(OutputFolder);
@@ -267,6 +423,32 @@ namespace Terraform.EditorTools
                 }
             }
 
+            TextAsset treeAsset = null;
+            string treePath = OutputFolder + "/" + settings.Name + "_trees.bytes";
+            if (trees.Count > 0)
+            {
+                using (var file = File.Create(treePath)) WorldTrees.Write(file, trees);
+                AssetDatabase.ImportAsset(treePath);
+                treeAsset = AssetDatabase.LoadAssetAtPath<TextAsset>(treePath);
+            }
+            else
+            {
+                AssetDatabase.DeleteAsset(treePath);
+            }
+
+            TextAsset detailAsset = null;
+            string detailPath = OutputFolder + "/" + settings.Name + "_details.bytes";
+            if (details != null)
+            {
+                using (var file = File.Create(detailPath)) WorldDetails.Write(file, details);
+                AssetDatabase.ImportAsset(detailPath);
+                detailAsset = AssetDatabase.LoadAssetAtPath<TextAsset>(detailPath);
+            }
+            else
+            {
+                AssetDatabase.DeleteAsset(detailPath);
+            }
+
             string bakePath = OutputFolder + "/" + settings.Name + ".asset";
             var bake = AssetDatabase.LoadAssetAtPath<WorldBake>(bakePath);
             if (bake == null)
@@ -284,6 +466,35 @@ namespace Terraform.EditorTools
             bake.Data = AssetDatabase.LoadAssetAtPath<TextAsset>(dataPath);
             bake.Layers = layers.ToArray();
             bake.SurfaceDiffuse = surface;
+            bake.Trees = treeAsset;
+            bake.TreePrefabs = treePrefabs.ToArray();
+            bake.TreeBendFactors = treeBends.ToArray();
+            bake.TreeCount = trees.Count;
+            bake.Details = detailAsset;
+            bake.DetailKinds = kinds.ToArray();
+            bake.DetailResolution = details != null ? details.Resolution : 0;
+            if (firstDetails != null)
+            {
+                bake.DetailScatterMode = firstDetails.detailScatterMode;
+                bake.DetailPatchResolution = firstDetails.detailResolutionPerPatch;
+                bake.WavingGrassStrength = firstDetails.wavingGrassStrength;
+                bake.WavingGrassAmount = firstDetails.wavingGrassAmount;
+                bake.WavingGrassSpeed = firstDetails.wavingGrassSpeed;
+                bake.WavingGrassTint = firstDetails.wavingGrassTint;
+            }
+            bake.SampleOrigin = settings.SampleOrigin;
+
+            PlayerSpawn spawn = PlayerSpawn.Find();
+            bake.HasSpawn = spawn != null;
+            if (spawn != null)
+            {
+                Vector3 p = spawn.transform.position;
+                bake.Spawn = new Vector3(origin.x + (p.x - settings.SampleOrigin.x) / stride, p.y, origin.z + (p.z - settings.SampleOrigin.y) / stride);
+                bake.SpawnYaw = spawn.Yaw;
+                Debug.LogFormat("[WorldBaker] player spawn recorded at ({0:0.0}, {1:0.0}) facing {2:0}", bake.Spawn.x, bake.Spawn.z, bake.SpawnYaw);
+            }
+            bake.SampleStride = stride;
+            bake.SampleFloorMetres = settings.FloorMetres;
             bake.SourceScene = EditorSceneManager.GetActiveScene().path;
             bake.WorldMetres = span;
             bake.CellSize = settings.CellSize;
@@ -301,6 +512,17 @@ namespace Terraform.EditorTools
                             settings.Name, watch.ElapsedMilliseconds / 1000f, heightMs / 1000f, (paintMs - heightMs) / 1000f,
                             data.Heights.Length, highest * HeightGrid.MetresPerUnit, data.HeightRange,
                             layers.Count, data.SplatResolution, bytes / (1024f * 1024f), surface != null ? surface.width + " px" : "none");
+            Debug.LogFormat("[WorldBaker] {0} trees of {1} kinds ({2})", trees.Count, treePrefabs.Count,
+                            string.Join(", ", treePrefabs.ConvertAll(p => p.name).ToArray()));
+            if (details != null)
+            {
+                Debug.LogFormat("[WorldBaker] {0} detail kinds ({1}) at {2} texels per side, {3} per source tile, scatter mode {4}, file {5:0.0} MB{6}",
+                                kinds.Count,
+                                string.Join(", ", kinds.ConvertAll(k => k.Prefab != null ? k.Prefab.name : k.Texture != null ? k.Texture.name : "?").ToArray()),
+                                details.Resolution, detailTexelsPerTile, bake.DetailScatterMode,
+                                new FileInfo(detailPath).Length / (1024f * 1024f),
+                                clamped > 0 ? ", " + clamped + " texels over 255 clamped" : "");
+            }
 
             return bake;
         }
@@ -408,6 +630,27 @@ namespace Terraform.EditorTools
             {
                 b[at] = (byte)(v >> 24); b[at + 1] = (byte)(v >> 16); b[at + 2] = (byte)(v >> 8); b[at + 3] = (byte)v;
             }
+        }
+
+        /// <summary>An RGBA texture as PNG bytes, without the image conversion module.</summary>
+        public static byte[] EncodePng(Texture2D texture) { return Png.Encode(texture); }
+
+        /// <summary>The source tile over a point, clamped to the nearest one off the edge.</summary>
+        static Terrain SourceTileAt(TerrainImport.Source src, float x, float z)
+        {
+            Terrain nearest = null;
+            float best = float.MaxValue;
+            foreach (Terrain t in src.Tiles)
+            {
+                Vector3 o = t.transform.position;
+                Vector3 s = t.terrainData.size;
+                if (x >= o.x && x < o.x + s.x && z >= o.z && z < o.z + s.z) return t;
+
+                float dx = Mathf.Max(o.x - x, 0f, x - (o.x + s.x));
+                float dz = Mathf.Max(o.z - z, 0f, z - (o.z + s.z));
+                if (dx + dz < best) { best = dx + dz; nearest = t; }
+            }
+            return nearest;
         }
 
         static void Progress(string step, float amount)

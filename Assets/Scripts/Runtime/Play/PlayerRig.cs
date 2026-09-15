@@ -78,7 +78,12 @@ namespace Terraform.Play
             _lamp.shadows = LightShadows.None;
             _lamp.enabled = false;
 
+            // Take over whatever camera the scene has, tagged or not: a second camera at the same depth
+            // draws over the player's view with a fixed one.
             Cam = Camera.main;
+            if (Cam == null) Cam = FindFirstObjectByType<Camera>();
+            if (Cam != null) foreach (Camera other in FindObjectsByType<Camera>(FindObjectsSortMode.None))
+                if (other != Cam) other.enabled = false;
             if (Cam == null)
             {
                 var camGo = new GameObject("Main Camera");
@@ -93,16 +98,25 @@ namespace Terraform.Play
             Cam.farClipPlane = 400f;
         }
 
-        public void SetViews(DemoMine.Site site)
+        /// <summary>The viewpoints H cycles through. With a spawn, it is the first and where the player starts.</summary>
+        public void SetViews(DemoMine.Site site, bool hasSpawn = false, Vector3 spawn = default(Vector3), float spawnYaw = 0f)
         {
-            _views = new[]
+            var views = new System.Collections.Generic.List<ViewPoint>();
+            if (hasSpawn)
+            {
+                float ground = VertexSurface.MetresAtWorld(_world.Grid, spawn.x, spawn.z);
+                views.Add(new ViewPoint("spawn", spawn.x, ground + 1f, spawn.z, spawnYaw));
+            }
+
+            views.AddRange(new[]
             {
                 new ViewPoint("the bench", site.X - 2.5f, site.Floor + 1f, site.Z, 90f),
                 new ViewPoint("inside the adit", site.X + 3.5f, site.Floor + 0.6f, site.Z, 90f),
                 new ViewPoint("the drift", site.X + 5.5f, site.Floor - 0.6f, site.Z + 5f, 0f),
                 new ViewPoint("on the roof", site.X + 3.5f, site.Floor + 12f, site.Z, 90f),
                 new ViewPoint("far off - watch the seam", site.X - 40f, site.Floor + 14f, site.Z, 90f),
-            };
+            });
+            _views = views.ToArray();
         }
 
         public void NextView() { GoTo(_view + 1); }

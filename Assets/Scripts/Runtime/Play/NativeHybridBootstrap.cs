@@ -90,6 +90,18 @@ namespace Terraform.Play
 
         public float LabelRange = 14f;
 
+        /// <summary>How far the camera sees, in metres. Trees stop at half of it; terrain past the base map distance is drawn from a cheaper texture.</summary>
+        [System.NonSerialized] public float ViewDistance = 6000f;
+
+        /// <summary>How far grass is drawn. Unity caps it at 250 m.</summary>
+        [System.NonSerialized] public float GrassDistance = 150f;
+
+        /// <summary>Sea level override in world metres; -seaLevel N on the command line, -seaLevel none for no sea. NaN uses the baked world's.</summary>
+        [System.NonSerialized] public float SeaLevelOverride = float.NaN;
+        [System.NonSerialized] public bool NoSea;
+
+        public WaterView Water { get; private set; }
+
         [System.NonSerialized] public bool ShowPanel = true;
         [System.NonSerialized] public bool ShowHeights = true;
         [System.NonSerialized] public bool ShowMarkers = true;
@@ -127,6 +139,7 @@ namespace Terraform.Play
         HeightGrid _grid;
         TerrainImport.Source _source;
         WorldBake _bake;
+        bool _tilesChosen;
         WorldBakeData _bakeData;
         SurfaceDressing _dressing;
         Material[] _spanMaterials;
@@ -196,11 +209,20 @@ namespace Terraform.Play
                 BakedWorld = args[worldArg + 1] == "live" ? "" : args[worldArg + 1];
             }
 
+            int seaArg = System.Array.IndexOf(args, "-seaLevel");
+            float sea;
+            if (seaArg >= 0 && seaArg + 1 < args.Length)
+            {
+                if (args[seaArg + 1] == "none") NoSea = true;
+                else if (float.TryParse(args[seaArg + 1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out sea)) SeaLevelOverride = sea;
+            }
+
             int tilesArg = System.Array.IndexOf(args, "-terrainTiles");
             int tiles;
             if (tilesArg >= 0 && tilesArg + 1 < args.Length && int.TryParse(args[tilesArg + 1], out tiles) && tiles > 0)
             {
                 TerrainTilesPerSide = tiles;
+                _tilesChosen = true;
             }
         }
 
@@ -257,6 +279,17 @@ namespace Terraform.Play
                 {
                     _dressing.Dress(_bake, _bakeData, options);
                     _bakeData.ReleasePaint();
+
+                    if (SurfaceDressing.HasGraphics)
+                    {
+                        var trees = System.Diagnostics.Stopwatch.StartNew();
+                        int planted = WorldTrees.Plant(TerrainView, _grid, _bake, ViewDistance * 0.5f);
+                        Debug.LogFormat("[NativeHybrid] {0} trees planted in {1} ms", planted, trees.ElapsedMilliseconds);
+
+                        var grass = System.Diagnostics.Stopwatch.StartNew();
+                        long density = WorldDetails.Plant(TerrainView, _bake, GrassDistance);
+                        Debug.LogFormat("[NativeHybrid] grass laid in {0} ms (total density {1}, drawn to {2} m)", grass.ElapsedMilliseconds, density, GrassDistance);
+                    }
                 }
                 else
                 {
@@ -291,6 +324,10 @@ namespace Terraform.Play
 
             WorldMetres = _bakeData.SpanX;
             CellSize = _bakeData.CellSize;
+
+            // A kilometre-scale world as one terrain rebuilds all of it on every edit; tiles of 1024
+            // cells are what the scale tests settled on. -terrainTiles still wins.
+            if (!_tilesChosen) TerrainTilesPerSide = Mathf.Max(1, _bakeData.CellsX / 1024);
             if (_bakeData.HeightRange > TerrainHeightRange)
             {
                 Debug.LogFormat("[NativeHybrid] terrain height range raised from {0} to {1} m to hold the baked world", TerrainHeightRange, _bakeData.HeightRange);
@@ -374,13 +411,79 @@ namespace Terraform.Play
             }
 
             Rig.Build(World, TerrainView, DugGround, EyeHeight);
-            Rig.SetViews(site);
+            Rig.Cam.farClipPlane = ViewDistance;
+            BuildWater();
+            bool hasSpawn;
+            Vector3 spawn;
+            float spawnYaw;
+            ChooseSpawn(out hasSpawn, out spawn, out spawnYaw);
+            Rig.SetViews(site, hasSpawn, spawn, spawnYaw);
 
             Tool.Initialise(World, TerrainView, DugGround, Rig.Cam);
 
             World.CheckSeam();
             DugGround.Flush();
             DugGround.SyncAllHoles();
+        }
+
+        /// <summary>A Player Spawn in this scene, else the baked world's, else none (the demo mine views).</summary>
+        void ChooseSpawn(out bool has, out Vector3 at, out float yaw)
+        {
+            PlayerSpawn marker = PlayerSpawn.Find();
+            if (marker != null)
+            {
+                has = true;
+                at = marker.transform.position;
+                yaw = marker.Yaw;
+            }
+            else if (_bake != null && _bake.HasSpawn)
+            {
+                has = true;
+                at = _bake.Spawn;
+                yaw = _bake.SpawnYaw;
+            }
+            else
+            {
+                has = false;
+                at = Vector3.zero;
+                yaw = 0f;
+                return;
+            }
+
+            bool inside = at.x >= _grid.Origin.x && at.z >= _grid.Origin.z
+                       && at.x <= _grid.Origin.x + _grid.CellsX * _grid.CellSize && at.z <= _grid.Origin.z + _grid.CellsZ * _grid.CellSize;
+            if (!inside)
+            {
+                Debug.LogWarningFormat("[NativeHybrid] player spawn at ({0:0}, {1:0}) is outside the world ({2:0}..{3:0}); ignoring it",
+                                       at.x, at.z, _grid.Origin.x, _grid.Origin.x + _grid.CellsX * _grid.CellSize);
+                has = false;
+                return;
+            }
+
+            Debug.LogFormat("[NativeHybrid] player spawns at ({0:0.0}, {1:0.0}) facing {2:0} degrees, from {3}",
+                            at.x, at.z, yaw, marker != null ? "the Player Spawn in this scene" : "the baked world");
+        }
+
+        /// <summary>The sea, if the baked world has one or a level was given. Built once; the level does not move.</summary>
+        void BuildWater()
+        {
+            if (Water != null || NoSea || Rig.Cam == null) return;
+
+            float level = float.NaN;
+            if (!float.IsNaN(SeaLevelOverride)) level = SeaLevelOverride;
+            else if (_bake != null && _bake.HasSea) level = _bake.SeaLevel;
+            if (float.IsNaN(level)) return;
+
+            var go = new GameObject("Sea");
+            go.transform.SetParent(transform, false);
+            Water = go.AddComponent<WaterView>();
+
+            Vector3 centre = _grid.Origin + new Vector3(_grid.CellsX * _grid.CellSize * 0.5f, 0f, _grid.CellsZ * _grid.CellSize * 0.5f);
+            if (!Water.Initialise(level, centre, _grid.CellsX * _grid.CellSize, Rig.Cam))
+            {
+                Destroy(go);
+                Water = null;
+            }
         }
 
         // ---- per frame ------------------------------------------------------------------------------

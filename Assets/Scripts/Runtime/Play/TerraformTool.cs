@@ -127,7 +127,7 @@ namespace Terraform.Play
 
             RaycastHit hit;
             var ray = new Ray(_cam.transform.position, _cam.transform.forward);
-            if (!Physics.Raycast(ray, out hit, Reach)) return;
+            if (!CastWithinReach(ray, out hit)) return;
 
             int cx, cz;
             if (!_world.InteractionCellAt(hit.point, out cx, out cz)) return;
@@ -140,6 +140,21 @@ namespace Terraform.Play
             TargetCz = cz;
             TargetVx = vx;
             TargetVz = vz;
+        }
+
+        /// <summary>
+        /// Reach is how far across the ground from where you stand, not how far along the line of sight.
+        /// Measured along the ray, the eye's own height used up most of it: ground falling away downhill
+        /// was out of reach a vertex or two out, while a slope rising in front could be reached four away.
+        /// Up and down are limited separately, so a cliff edge does not reach the valley floor.
+        /// </summary>
+        bool CastWithinReach(Ray ray, out RaycastHit hit)
+        {
+            if (!Physics.Raycast(ray, out hit, Reach * 3f)) return false;
+
+            Vector3 offset = hit.point - ray.origin;
+            float across = new Vector2(offset.x, offset.z).magnitude;
+            return across <= Reach && offset.y >= -(Reach + 2f) && offset.y <= Reach;
         }
 
         public string GroundReport()
@@ -191,7 +206,7 @@ namespace Terraform.Play
 
             RaycastHit hit;
             var ray = new Ray(_cam.transform.position, _cam.transform.forward);
-            if (!Physics.Raycast(ray, out hit, Reach)) { Note = "nothing within reach"; return; }
+            if (!CastWithinReach(ray, out hit)) { Note = "nothing within reach"; return; }
 
             float bite = BiteSize;
             Vector3 at = hit.point + ray.direction * (bite * 0.35f);
