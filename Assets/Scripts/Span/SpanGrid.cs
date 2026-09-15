@@ -52,7 +52,16 @@ namespace Terraform.Span
         /// </summary>
         public readonly int FloorMm;
 
-        readonly List<MaterialSpan>[] _columns;
+        /// <summary>
+        /// Only the columns that have ever held spans, by index. Every column used to get its own
+        /// list up front -- sixty-five thousand at 256 m, harmless, but sixteen million at 4 km,
+        /// before anything was dug. Dug ground is a vanishing fraction of a world, so the store
+        /// follows it instead.
+        /// </summary>
+        readonly Dictionary<int, List<MaterialSpan>> _columns = new Dictionary<int, List<MaterialSpan>>();
+
+        /// <summary>What an untouched column reads as. Shared, so never to be written to.</summary>
+        static readonly List<MaterialSpan> Empty = new List<MaterialSpan>(0);
 
         public SpanGrid(int columnsX, int columnsZ, float columnSize, Vector3 origin, int floorMm)
         {
@@ -62,8 +71,6 @@ namespace Terraform.Span
             Origin = origin;
             FloorMm = floorMm;
 
-            _columns = new List<MaterialSpan>[columnsX * columnsZ];
-            for (int i = 0; i < _columns.Length; i++) _columns[i] = new List<MaterialSpan>(4);
         }
 
         public bool InBounds(int cx, int cz)
@@ -72,10 +79,28 @@ namespace Terraform.Span
         }
 
         /// <summary>The column's spans, sorted bottom to top. Never null in bounds.</summary>
+        /// <summary>A column's spans, bottom up, for reading. An untouched column reads as empty.</summary>
         public List<MaterialSpan> Column(int cx, int cz)
         {
-            return _columns[cz * ColumnsX + cx];
+            List<MaterialSpan> column;
+            return _columns.TryGetValue(cz * ColumnsX + cx, out column) ? column : Empty;
         }
+
+        /// <summary>A column's own list, created the first time anything is written to it.</summary>
+        List<MaterialSpan> ColumnForWrite(int cx, int cz)
+        {
+            int index = cz * ColumnsX + cx;
+            List<MaterialSpan> column;
+            if (!_columns.TryGetValue(index, out column))
+            {
+                column = new List<MaterialSpan>(4);
+                _columns[index] = column;
+            }
+            return column;
+        }
+
+        /// <summary>How many columns have ever held spans.</summary>
+        public int StoredColumns { get { return _columns.Count; } }
 
         public static int ToMm(float metres) { return Mathf.RoundToInt(metres * MmPerMetre); }
         public static float ToMetres(int mm) { return mm / MmPerMetre; }
@@ -89,7 +114,7 @@ namespace Terraform.Span
             get
             {
                 int n = 0;
-                for (int i = 0; i < _columns.Length; i++) n += _columns[i].Count;
+                foreach (List<MaterialSpan> column in _columns.Values) n += column.Count;
                 return n;
             }
         }
@@ -103,7 +128,7 @@ namespace Terraform.Span
         {
             if (topMm <= bottomMm || !InBounds(cx, cz)) return;
 
-            List<MaterialSpan> column = Column(cx, cz);
+            List<MaterialSpan> column = ColumnForWrite(cx, cz);
 
             if (column.Count > 0)
             {
@@ -131,7 +156,7 @@ namespace Terraform.Span
             if (topMm <= bottomMm || !InBounds(cx, cz)) return;
 
             List<MaterialSpan> column = Column(cx, cz);
-            if (column.Count == 0) return;
+            if (column.Count == 0) return;     // nothing there, and nothing to create
 
             Scratch.Clear();
 
@@ -182,7 +207,7 @@ namespace Terraform.Span
             if (topMm <= bottomMm || !InBounds(cx, cz)) return;
 
             List<MaterialSpan> column = Column(cx, cz);
-            if (column.Count == 0) return;
+            if (column.Count == 0) return;     // nothing there, and nothing to create
 
             Scratch.Clear();
 

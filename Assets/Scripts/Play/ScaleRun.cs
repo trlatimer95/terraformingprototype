@@ -322,9 +322,9 @@ namespace Terraform.Play
 
             FrameTimingManager.CaptureFrameTimings();
 
-            Say("world {0} m, {1} cells, stages {2}, {3}; frame timing stats {4}",
-                _scene.WorldMetres, _scene.Grid.CellsX, string.Join("/", _stages), _work,
-                FrameTimingManager.IsFeatureEnabled());
+            Say("world {0} m, {1} cells, {2} x {2} terrain tiles, stages {3}, {4}; frame timing stats {5}; ready {6:0.0} s after launch, {7:0} MB, {8} span columns stored",
+                _scene.WorldMetres, _scene.Grid.CellsX, _scene.TerrainView.TilesPerSide, string.Join("/", _stages), _work,
+                FrameTimingManager.IsFeatureEnabled(), Time.realtimeSinceStartup, WorkingSetMb(), _scene.World.Spans.StoredColumns);
         }
 
         // ---- tiles and edits ------------------------------------------------------------

@@ -92,7 +92,22 @@ namespace Terraform.Play
         ///
         /// int.MinValue means the column has never been materialised.
         /// </summary>
-        readonly int[] _surfaceMm;
+        /// <summary>
+        /// The recorded surface of every column that has been materialised, by index; absent reads
+        /// as int.MinValue. Sparse for the same reason the spans are: a dense array was 64 MB at 4 km.
+        /// </summary>
+        readonly Dictionary<int, int> _surfaceMm = new Dictionary<int, int>();
+
+        int Surface(int index)
+        {
+            int mm;
+            return _surfaceMm.TryGetValue(index, out mm) ? mm : int.MinValue;
+        }
+
+        void SetSurface(int index, int mm)
+        {
+            _surfaceMm[index] = mm;
+        }
         readonly bool[] _ceded;
 
         readonly HashSet<int> _dirty = new HashSet<int>();
@@ -125,8 +140,6 @@ namespace Terraform.Play
             BricksX = Mathf.CeilToInt(ground.CellsX / (float)cellsPerBrick);
             BricksZ = Mathf.CeilToInt(ground.CellsZ / (float)cellsPerBrick);
 
-            _surfaceMm = new int[Spans.ColumnsX * Spans.ColumnsZ];
-            for (int i = 0; i < _surfaceMm.Length; i++) _surfaceMm[i] = int.MinValue;
 
 
             _ceded = new bool[BricksX * BricksZ];
@@ -161,7 +174,7 @@ namespace Terraform.Play
         public int TopMm(int colX, int colZ)
         {
             if (!Spans.InBounds(colX, colZ)) return int.MinValue;
-            return _surfaceMm[ColIndex(colX, colZ)];
+            return Surface(ColIndex(colX, colZ));
         }
 
         public float CornerMetres(int colX, int colZ, int dx, int dz)
@@ -211,10 +224,10 @@ namespace Terraform.Play
             if (!Spans.InBounds(colX, colZ)) return false;
 
             int i = ColIndex(colX, colZ);
-            if (_surfaceMm[i] == int.MinValue) return false;
+            if (Surface(i) == int.MinValue) return false;
 
             List<MaterialSpan> column = Spans.Column(colX, colZ);
-            return column.Count == 0 || column[column.Count - 1].TopMm < _surfaceMm[i];
+            return column.Count == 0 || column[column.Count - 1].TopMm < Surface(i);
         }
 
         public Vector3 CornerNormal(int colX, int colZ, int dx, int dz)
@@ -244,14 +257,14 @@ namespace Terraform.Play
             if (!Spans.InBounds(colX, colZ)) return;
 
             int i = ColIndex(colX, colZ);
-            if (_surfaceMm[i] != int.MinValue) return;
+            if (Surface(i) != int.MinValue) return;
 
             int top = SurfaceMmAt(colX, colZ);
             int floor = Spans.FloorMm;
 
             if (top <= floor)
             {
-                _surfaceMm[i] = floor;
+                SetSurface(i, floor);
                 MaterialisedColumns++;
                 return;
             }
@@ -273,7 +286,7 @@ namespace Terraform.Play
             if (soil > sub) Spans.Append(colX, colZ, sub, soil, SpanMaterials.Subsoil);
             if (top > soil) Spans.Append(colX, colZ, soil, top, SpanMaterials.Topsoil);
 
-            _surfaceMm[i] = top;
+            SetSurface(i, top);
             MaterialisedColumns++;
         }
 
@@ -442,14 +455,14 @@ namespace Terraform.Play
                 for (int cx = colX0; cx <= colX1; cx++)
                 {
                     int i = ColIndex(cx, cz);
-                    if (_surfaceMm[i] == int.MinValue) continue;
+                    if (Surface(i) == int.MinValue) continue;
 
                     List<MaterialSpan> column = Spans.Column(cx, cz);
                     if (column.Count < 2) continue;      // no void: nothing to break into
-                    if (column[column.Count - 1].TopMm != _surfaceMm[i]) continue;   // not capped
+                    if (column[column.Count - 1].TopMm != Surface(i)) continue;   // not capped
 
                     int newSurface = SurfaceMmAt(cx, cz);
-                    if (newSurface >= _surfaceMm[i]) continue;      // not being lowered
+                    if (newSurface >= Surface(i)) continue;      // not being lowered
 
                     int roofBottom = column[column.Count - 1].BottomMm;
 
@@ -464,7 +477,7 @@ namespace Terraform.Play
                     // against being cut below the same threshold. A lip is left unprotected,
                     // which also lets it be shovelled away -- the hole tidies up instead of
                     // freezing the ground around it.
-                    if (_surfaceMm[i] - roofBottom < minRoofMm) continue;
+                    if (Surface(i) - roofBottom < minRoofMm) continue;
 
                     if (newSurface - roofBottom < minRoofMm)
                     {
@@ -480,9 +493,9 @@ namespace Terraform.Play
                 for (int cx = colX0; cx <= colX1; cx++)
                 {
                     int i = ColIndex(cx, cz);
-                    if (_surfaceMm[i] == int.MinValue) continue;
+                    if (Surface(i) == int.MinValue) continue;
 
-                    int oldSurface = _surfaceMm[i];
+                    int oldSurface = Surface(i);
                     int newSurface = SurfaceMmAt(cx, cz);
                     if (newSurface == oldSurface) continue;
 
@@ -500,7 +513,7 @@ namespace Terraform.Play
                             Spans.Subtract(cx, cz, newSurface, oldSurface);
                     }
 
-                    _surfaceMm[i] = newSurface;
+                    SetSurface(i, newSurface);
                     MarkDirty(BrickOfColumn(cx), BrickOfColumn(cz));
                 }
             }
