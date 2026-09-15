@@ -57,18 +57,96 @@ namespace Terraform.View
                                                    options.SampleStride);
             }
 
-            _surfaceTexture = TerrainImport.BakeDiffuse(source, options.SampleOrigin, options.SampleStride,
-                                                        worldMetres, worldMetres, options.DiffuseResolution, options.GroundColour);
+            // The flattened texture is made through the GPU; a server has none and draws nothing.
+            if (HasGraphics)
+            {
+                _surfaceTexture = TerrainImport.BakeDiffuse(source, options.SampleOrigin, options.SampleStride,
+                                                            worldMetres, worldMetres, options.DiffuseResolution, options.GroundColour);
+            }
 
             if (_surfaceTexture != null)
             {
                 // Only as a fallback: assigning the bake over live layers throws the detail away.
                 if (!splat) _surface.SetDiffuse(_surfaceTexture, worldMetres, worldMetres);
 
-                TextureDugGround(source, options);
+                TextureDugGround(TerrainImport.LayerTextures(source), options);
             }
 
             ReadPaint();
+        }
+
+        /// <summary>
+        /// Paint and texture everything from a baked world: the same result as dressing from the live
+        /// source, with the sampling already done. The paint is sliced out of the world-wide map for
+        /// each tile, so how many tiles draw it is still a launch option.
+        ///
+        /// Nothing is read back: the world asks the bake which layer is where, not the terrain.
+        /// </summary>
+        public void Dress(WorldBake bake, WorldBakeData data, Options options)
+        {
+            float worldMetres = _grid.CellsX * _grid.CellSize;
+
+            bool splat = data.Weights != null && bake.Layers != null && bake.Layers.Length == data.LayerCount && data.LayerCount > 0;
+            if (splat)
+            {
+                TerrainLayer[] layers = TerrainImport.MatteCopies(bake.Layers);
+                foreach (UnityTerrainView tile in _surface.Tiles) PaintTile(tile, data, layers);
+                Debug.LogFormat("[SurfaceDressing] {0} baked layers painted, {1} texels per tile", layers.Length,
+                                _surface.Tiles.Count > 0 ? _surface.Tiles[0].Terrain.terrainData.alphamapResolution : 0);
+            }
+
+            _surfaceTexture = bake.SurfaceDiffuse;
+            if (_surfaceTexture == null) return;
+
+            if (!splat) _surface.SetDiffuse(_surfaceTexture, worldMetres, worldMetres);
+
+            var textures = new List<Texture2D>();
+            if (bake.Layers != null)
+            {
+                foreach (TerrainLayer layer in bake.Layers)
+                    if (layer != null && layer.diffuseTexture != null && !textures.Contains(layer.diffuseTexture)) textures.Add(layer.diffuseTexture);
+            }
+
+            TextureDugGround(textures.Count > 0 ? textures.ToArray() : null, options);
+        }
+
+        /// <summary>One tile's square of the world paint, nearest texel, at the matching resolution.</summary>
+        static void PaintTile(UnityTerrainView tile, WorldBakeData data, TerrainLayer[] layers)
+        {
+            TerrainData terrain = tile.Terrain.terrainData;
+
+            // A texel per world texel where that divides evenly; Unity will not go below 16.
+            int res = Mathf.Clamp(Mathf.ClosestPowerOfTwo(Mathf.Max(1, data.SplatResolution * tile.Cells / data.CellsX)), 16, 4096);
+            terrain.alphamapResolution = res;
+            terrain.terrainLayers = layers;
+
+            int count = data.LayerCount;
+            int n = data.SplatResolution;
+            var weights = new float[res, res, count];
+            const float toWeight = 1f / 255f;
+
+            for (int z = 0; z < res; z++)
+            {
+                float vz = tile.OriginVertexZ + (z + 0.5f) * tile.Cells / res;
+                int sz = Mathf.Clamp(Mathf.FloorToInt(vz / data.CellsZ * n), 0, n - 1);
+
+                for (int x = 0; x < res; x++)
+                {
+                    float vx = tile.OriginVertexX + (x + 0.5f) * tile.Cells / res;
+                    int sx = Mathf.Clamp(Mathf.FloorToInt(vx / data.CellsX * n), 0, n - 1);
+
+                    int at = (sz * n + sx) * count;
+                    for (int c = 0; c < count; c++) weights[z, x, c] = data.Weights[at + c] * toWeight;
+                }
+            }
+
+            terrain.SetAlphamaps(0, 0, weights);
+        }
+
+        /// <summary>A server, or anything run with -nographics: GPU texture work would only log errors.</summary>
+        public static bool HasGraphics
+        {
+            get { return SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Null; }
         }
 
         /// <summary>Read back what actually ended up painted on our terrain. What is drawn is what the ground is made of.</summary>
@@ -104,9 +182,8 @@ namespace Terraform.View
         /// Dress the span materials in the terrain's own layer textures, tiled by world position,
         /// then the ores from its rock and the skin for intact ground.
         /// </summary>
-        void TextureDugGround(TerrainImport.Source source, Options options)
+        void TextureDugGround(Texture2D[] textures, Options options)
         {
-            Texture2D[] textures = TerrainImport.LayerTextures(source);
             if (textures == null || _spanMaterials == null) return;
 
             string[] wanted = { options.TopsoilMatch, options.SubsoilMatch, options.RockMatch };
@@ -131,7 +208,7 @@ namespace Terraform.View
         /// <summary>Generate the ore surfaces from the rock in use, so grain and lighting match the ground.</summary>
         void BuildOreTextures(Texture2D rock, Vector2 scale)
         {
-            if (rock == null) return;
+            if (rock == null || !HasGraphics) return;
 
             for (byte m = SpanMaterials.FirstOre; m <= SpanMaterials.LastOre; m++)
             {

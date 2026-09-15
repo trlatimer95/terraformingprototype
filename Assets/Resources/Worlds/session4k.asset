@@ -1,0 +1,28 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: ca8f1c214c3ec40498ed1b780d60e7fc, type: 3}
+  m_Name: session4k
+  m_EditorClassIdentifier: Terraform.Runtime::Terraform.View.WorldBake
+  Data: {fileID: 4900000, guid: 0c480ad7824ef8a4d805f258273bbff9, type: 3}
+  Layers:
+  - {fileID: 8574412962073106934, guid: 8c8f33bf95b5a3d4299e76d2e07e9e16, type: 2}
+  - {fileID: 8574412962073106934, guid: 96ad7f7dd66670e4ca2e87cf932250dd, type: 2}
+  - {fileID: 8574412962073106934, guid: ecf36a2fef4b8a14a96069a813cf7650, type: 2}
+  - {fileID: 8574412962073106934, guid: 550cfacc8ba9ce74eaa242de640cead5, type: 2}
+  SurfaceDiffuse: {fileID: 2800000, guid: 2ffe08c23f5379e4b8ffa796dc9fc0a6, type: 3}
+  SourceScene: Assets/Scenes/NativeHybrid.unity
+  WorldMetres: 4096
+  CellSize: 1
+  SplatResolution: 2048
+  HeightOffset: 4
+  HeightRange: 64
+  BakedAt: 2026-09-14 20:23

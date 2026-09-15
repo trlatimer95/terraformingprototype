@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 using Terraform.Core;
 
@@ -259,7 +260,7 @@ namespace Terraform.View
             RenderTexture.ReleaseTemporary(rt);
 
             Color32[] pixels = flat.GetPixels32();
-            Object.Destroy(flat);
+            if (Application.isPlaying) Object.Destroy(flat); else Object.DestroyImmediate(flat);
             return pixels;
         }
 
@@ -445,9 +446,48 @@ namespace Terraform.View
         {
             if (dest == null || dest.terrainData == null || !src.Valid) return false;
 
-            // One combined layer list, so tiles that share a layer share a channel.
-            var layers = new System.Collections.Generic.List<TerrainLayer>();
-            var channel = new System.Collections.Generic.Dictionary<TerrainLayer, int>();
+            Dictionary<TerrainLayer, int> channel;
+            List<TerrainLayer> layers = CombinedLayers(src, out channel);
+            if (layers.Count == 0) return false;
+
+            TerrainData data = dest.terrainData;
+            data.terrainLayers = MatteCopies(layers);
+
+            int res = data.alphamapResolution;
+            var weights = new float[res, res, layers.Count];
+            var texel = new float[layers.Count];
+
+            float spanX = data.size.x;
+            float spanZ = data.size.z;
+
+            var cache = new Dictionary<Terrain, float[,,]>();
+
+            for (int z = 0; z < res; z++)
+            {
+                float v = (z + 0.5f) / res;
+
+                for (int x = 0; x < res; x++)
+                {
+                    float u = (x + 0.5f) / res;
+
+                    if (!SampleWeights(src, channel, cache, origin.x + u * spanX * stride, origin.y + v * spanZ * stride, texel)) continue;
+                    for (int c = 0; c < texel.Length; c++) weights[z, x, c] = texel[c];
+                }
+            }
+
+            data.SetAlphamaps(0, 0, weights);
+
+            Debug.LogFormat("[TerrainImport] {0} terrain layers applied live, splatmap resampled to {1}x{1}.",
+                            layers.Count, res);
+            return true;
+        }
+
+        /// <summary>One combined layer list across the source tiles, so tiles that share a layer share a channel.</summary>
+        public static List<TerrainLayer> CombinedLayers(Source src, out Dictionary<TerrainLayer, int> channel)
+        {
+            var layers = new List<TerrainLayer>();
+            channel = new Dictionary<TerrainLayer, int>();
+            if (!src.Valid) return layers;
 
             for (int i = 0; i < src.Tiles.Length; i++)
             {
@@ -464,85 +504,75 @@ namespace Terraform.View
                 }
             }
 
-            if (layers.Count == 0) return false;
+            return layers;
+        }
 
-            // Copies, with smoothness and metallic taken out. The source layers are authored
-            // for a different pipeline and arrive glossy enough to make a hillside look wet;
-            // editing them in place would permanently alter the imported assets, which in the
-            // editor means altering files on disk. Instantiate leaves the originals alone.
+        /// <summary>
+        /// Copies, with smoothness and metallic taken out. The source layers are authored for a
+        /// different pipeline and arrive glossy enough to make a hillside look wet; editing them in
+        /// place would permanently alter the imported assets, which in the editor means altering
+        /// files on disk. Instantiate leaves the originals alone.
+        /// </summary>
+        public static TerrainLayer[] MatteCopies(IList<TerrainLayer> layers)
+        {
+            var copies = new TerrainLayer[layers.Count];
             for (int i = 0; i < layers.Count; i++)
             {
+                if (layers[i] == null) continue;
                 TerrainLayer copy = Object.Instantiate(layers[i]);
                 copy.name = layers[i].name + " (matte)";
                 copy.smoothness = 0f;
                 copy.metallic = 0f;
-                layers[i] = copy;
+                copies[i] = copy;
             }
+            return copies;
+        }
 
-            TerrainData data = dest.terrainData;
-            data.terrainLayers = layers.ToArray();
+        /// <summary>
+        /// The source's paint at a world position, one weight per combined channel, point sampled.
+        /// False where no tile could be read, leaving the weights as they were.
+        /// </summary>
+        public static bool SampleWeights(Source src, Dictionary<TerrainLayer, int> channel,
+                                         Dictionary<Terrain, float[,,]> cache, float wx, float wz, float[] weights)
+        {
+            Terrain tile = TileAt(src, wx, wz);
+            if (tile == null) return false;
 
-            int res = data.alphamapResolution;
-            var weights = new float[res, res, layers.Count];
-
-            float spanX = data.size.x;
-            float spanZ = data.size.z;
-
-            var cache = new System.Collections.Generic.Dictionary<Terrain, float[,,]>();
-
-            for (int z = 0; z < res; z++)
+            float[,,] source;
+            if (!cache.TryGetValue(tile, out source))
             {
-                float v = (z + 0.5f) / res;
-
-                for (int x = 0; x < res; x++)
-                {
-                    float u = (x + 0.5f) / res;
-
-                    float wx = origin.x + u * spanX * stride;
-                    float wz = origin.y + v * spanZ * stride;
-
-                    Terrain tile = TileAt(src, wx, wz);
-                    if (tile == null) continue;
-
-                    float[,,] source;
-                    if (!cache.TryGetValue(tile, out source))
-                    {
-                        TerrainData td = tile.terrainData;
-                        source = td.GetAlphamaps(0, 0, td.alphamapWidth, td.alphamapHeight);
-                        cache[tile] = source;
-                    }
-
-                    TerrainLayer[] tileLayers = tile.terrainData.terrainLayers;
-                    if (tileLayers == null || source == null) continue;
-
-                    Vector3 tileOrigin = tile.transform.position;
-                    Vector3 tileSize = tile.terrainData.size;
-
-                    int aw = source.GetLength(1);
-                    int ah = source.GetLength(0);
-
-                    int sx = Mathf.Clamp(Mathf.FloorToInt((wx - tileOrigin.x) / tileSize.x * aw), 0, aw - 1);
-                    int sz = Mathf.Clamp(Mathf.FloorToInt((wz - tileOrigin.z) / tileSize.z * ah), 0, ah - 1);
-
-                    int count = Mathf.Min(tileLayers.Length, source.GetLength(2));
-
-                    for (int j = 0; j < count; j++)
-                    {
-                        TerrainLayer layer = tileLayers[j];
-                        if (layer == null) continue;
-
-                        int c;
-                        if (!channel.TryGetValue(layer, out c)) continue;
-
-                        weights[z, x, c] = source[sz, sx, j];
-                    }
-                }
+                TerrainData td = tile.terrainData;
+                source = td.GetAlphamaps(0, 0, td.alphamapWidth, td.alphamapHeight);
+                cache[tile] = source;
             }
 
-            data.SetAlphamaps(0, 0, weights);
+            TerrainLayer[] tileLayers = tile.terrainData.terrainLayers;
+            if (tileLayers == null || source == null) return false;
 
-            Debug.LogFormat("[TerrainImport] {0} terrain layers applied live, splatmap resampled to {1}x{1}.",
-                            layers.Count, res);
+            for (int c = 0; c < weights.Length; c++) weights[c] = 0f;
+
+            Vector3 tileOrigin = tile.transform.position;
+            Vector3 tileSize = tile.terrainData.size;
+
+            int aw = source.GetLength(1);
+            int ah = source.GetLength(0);
+
+            int sx = Mathf.Clamp(Mathf.FloorToInt((wx - tileOrigin.x) / tileSize.x * aw), 0, aw - 1);
+            int sz = Mathf.Clamp(Mathf.FloorToInt((wz - tileOrigin.z) / tileSize.z * ah), 0, ah - 1);
+
+            int count = Mathf.Min(tileLayers.Length, source.GetLength(2));
+
+            for (int j = 0; j < count; j++)
+            {
+                TerrainLayer layer = tileLayers[j];
+                if (layer == null) continue;
+
+                int c;
+                if (!channel.TryGetValue(layer, out c)) continue;
+
+                weights[c] = source[sz, sx, j];
+            }
+
             return true;
         }
 

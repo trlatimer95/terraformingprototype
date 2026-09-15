@@ -58,7 +58,13 @@ namespace Terraform.Play
         /// <summary>Stands in for the seed a server rolls once per world. Zero picks a fresh one.</summary>
         public uint OreSeed = 20260909u;
 
+        /// <summary>
+        /// A world baked with Terraform > Bake World, by name, loaded instead of sampling the scene's
+        /// terrain. Empty samples live. -world NAME overrides it; -world live forces sampling.
+        /// </summary>
         [Header("Ground source")]
+        public string BakedWorld = "";
+
         public Vector2 SampleOrigin = Vector2.zero;
         public float SampleStride = 1f;
         public float SampleFloorMetres = 4f;
@@ -116,10 +122,12 @@ namespace Terraform.Play
             return World != null && Rig != null && Rig.Player != null ? World.NearestOreReport(Rig.Player.transform.position) : null;
         }
 
-        static readonly Color GroundColour = new Color(0.36f, 0.44f, 0.28f);
+        public static readonly Color GroundColour = new Color(0.36f, 0.44f, 0.28f);
 
         HeightGrid _grid;
         TerrainImport.Source _source;
+        WorldBake _bake;
+        WorldBakeData _bakeData;
         SurfaceDressing _dressing;
         Material[] _spanMaterials;
         Light _sun;
@@ -182,6 +190,12 @@ namespace Terraform.Play
                 WorldMetres = size;
             }
 
+            int worldArg = System.Array.IndexOf(args, "-world");
+            if (worldArg >= 0 && worldArg + 1 < args.Length)
+            {
+                BakedWorld = args[worldArg + 1] == "live" ? "" : args[worldArg + 1];
+            }
+
             int tilesArg = System.Array.IndexOf(args, "-terrainTiles");
             int tiles;
             if (tilesArg >= 0 && tilesArg + 1 < args.Length && int.TryParse(args[tilesArg + 1], out tiles) && tiles > 0)
@@ -195,23 +209,28 @@ namespace Terraform.Play
         /// <summary>The height grid, filled from the source terrain, and the tiles that draw it.</summary>
         void BuildSurface()
         {
-            int cells = Mathf.RoundToInt(WorldMetres / CellSize);
-            var origin = new Vector3(-WorldMetres * 0.5f, 0f, -WorldMetres * 0.5f);
+            var watch = System.Diagnostics.Stopwatch.StartNew();
 
-            _grid = new HeightGrid(cells, cells, CellSize, origin, StartHeight);
+            if (!LoadBake())
+            {
+                int cells = Mathf.RoundToInt(WorldMetres / CellSize);
+                var origin = new Vector3(-WorldMetres * 0.5f, 0f, -WorldMetres * 0.5f);
+                _grid = new HeightGrid(cells, cells, CellSize, origin, StartHeight);
+            }
 
             if (!TiledTerrainView.SupportsGrid(_grid, TerrainTilesPerSide))
             {
                 Debug.LogErrorFormat("[NativeHybrid] {0} cells cannot make {1} x {1} terrain tiles: each must be a power of two of 32 or more.",
-                                     cells, TerrainTilesPerSide);
+                                     _grid.CellsX, TerrainTilesPerSide);
             }
 
             // Printed every run on purpose: a serialized value outliving its default shows up here as
             // a number, not as the tool quietly behaving as it did last week.
             Debug.LogFormat("[NativeHybrid] {0} m across at {1} m spacing, {2} vertices, {3} x {3} terrain tiles",
-                            WorldMetres, CellSize, cells + 1, TerrainTilesPerSide);
+                            WorldMetres, CellSize, _grid.VertsX, TerrainTilesPerSide);
 
-            ImportSource();
+            if (_bake == null) ImportSource();
+            long groundMs = watch.ElapsedMilliseconds;
 
             var root = new GameObject("NativeTerrain");
             root.transform.SetParent(transform, false);
@@ -222,7 +241,7 @@ namespace Terraform.Play
             _dressing = new SurfaceDressing(TerrainView, _grid, _spanMaterials);
             if (Imported && TerrainView.Valid)
             {
-                _dressing.Dress(_source, new SurfaceDressing.Options
+                var options = new SurfaceDressing.Options
                 {
                     SampleOrigin = SampleOrigin,
                     SampleStride = SampleStride,
@@ -232,8 +251,57 @@ namespace Terraform.Play
                     SubsoilMatch = SubsoilMatch,
                     RockMatch = RockMatch,
                     DugTextureScale = DugTextureScale,
-                });
+                };
+
+                if (_bake != null)
+                {
+                    _dressing.Dress(_bake, _bakeData, options);
+                    _bakeData.ReleasePaint();
+                }
+                else
+                {
+                    _dressing.Dress(_source, options);
+                }
             }
+
+            Debug.LogFormat("[NativeHybrid] ground from {0}: heights {1} ms, surface total {2} ms",
+                            _bake != null ? "baked world '" + _bake.name + "'" : "live sampling", groundMs, watch.ElapsedMilliseconds);
+        }
+
+        /// <summary>
+        /// The baked world named in BakedWorld, if there is one: heights straight into the grid, and the
+        /// world's size and spacing taken from the bake, not from this component.
+        /// </summary>
+        bool LoadBake()
+        {
+            _bake = null;
+            _bakeData = null;
+            if (string.IsNullOrEmpty(BakedWorld)) return false;
+
+            WorldBake bake = WorldBake.Find(BakedWorld);
+            if (bake == null || bake.Data == null)
+            {
+                Debug.LogErrorFormat("[NativeHybrid] no baked world '{0}' under Resources/{1}; sampling the scene instead.", BakedWorld, WorldBake.Folder);
+                return false;
+            }
+
+            _bake = bake;
+            _bakeData = bake.Load(SurfaceDressing.HasGraphics);
+            _grid = _bakeData.BuildGrid();
+
+            WorldMetres = _bakeData.SpanX;
+            CellSize = _bakeData.CellSize;
+            if (_bakeData.HeightRange > TerrainHeightRange)
+            {
+                Debug.LogFormat("[NativeHybrid] terrain height range raised from {0} to {1} m to hold the baked world", TerrainHeightRange, _bakeData.HeightRange);
+                TerrainHeightRange = _bakeData.HeightRange;
+            }
+
+            // Anything authored in this scene would sit inside the world and collide with the player.
+            TerrainImport.Hide(TerrainImport.Capture());
+
+            Imported = true;
+            return true;
         }
 
         /// <summary>Sample any Unity Terrain already in the scene into the grid, or fall back to the demo hill.</summary>
@@ -284,7 +352,8 @@ namespace Terraform.Play
                 RockMatch = RockMatch,
             });
 
-            if (_dressing.HasPaint) World.DominantLayerAt = _dressing.DominantLayerAt;
+            if (_bakeData != null && _bakeData.SplatResolution > 0) World.DominantLayerAt = _bakeData.DominantLayerAt;
+            else if (_dressing.HasPaint) World.DominantLayerAt = _dressing.DominantLayerAt;
 
             var dugGo = new GameObject("DugGround");
             dugGo.transform.SetParent(transform, false);
