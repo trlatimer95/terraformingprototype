@@ -228,16 +228,12 @@ namespace Terraform.EditorTools
             foreach (EditorBuildSettingsScene s in EditorBuildSettings.scenes)
                 if (s.enabled) return;
 
-            const string path = "Assets/Scenes/P0.unity";
+            const string path = "Assets/Scenes/NativeHybrid.unity";
 
             if (!File.Exists(path))
             {
-                Directory.CreateDirectory("Assets/Scenes");
-
-                var scene = EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single);
-                new GameObject("P0 Bootstrap").AddComponent<P0Bootstrap>();
-                EditorSceneManager.SaveScene(scene, path);
-                AssetDatabase.Refresh();
+                Debug.LogWarning("[BuildPrep] " + path + " is missing; nothing to register.");
+                return;
             }
 
             var scenes = new List<EditorBuildSettingsScene>(EditorBuildSettings.scenes);

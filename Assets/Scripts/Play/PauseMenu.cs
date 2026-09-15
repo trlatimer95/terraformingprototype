@@ -12,7 +12,6 @@ namespace Terraform.Play
     /// </summary>
     public sealed class PauseMenu : MonoBehaviour
     {
-        public P0Bootstrap Bootstrap;
 
         public bool IsOpen { get; private set; }
 
@@ -34,7 +33,6 @@ namespace Terraform.Play
             Cursor.lockState = open ? CursorLockMode.None : CursorLockMode.Locked;
             Cursor.visible = open;
 
-            if (Bootstrap != null) Bootstrap.SetPaused(open);
         }
 
         void OnGUI()

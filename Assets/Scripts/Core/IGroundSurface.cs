@@ -40,32 +40,6 @@ namespace Terraform.Core
         bool SwapCapDiagonal(int cx, int cz, int ix, int iz, int columnsPerCell);
     }
 
-    /// <summary>The cell model as a ground surface: one stored height per cell, corners derived.</summary>
-    public sealed class CellGround : IGroundSurface
-    {
-        public readonly CellGrid Grid;
-
-        public CellGround(CellGrid grid) { Grid = grid; }
-
-        public int CellsX { get { return Grid.CellsX; } }
-        public int CellsZ { get { return Grid.CellsZ; } }
-        public float CellSize { get { return Grid.CellSize; } }
-        public Vector3 Origin { get { return Grid.Origin; } }
-        public int Version { get { return Grid.Version; } }
-
-        public float MetresAt(float gx, float gz) { return CellSurface.MetresAt(Grid, gx, gz); }
-        public Vector3 NormalAt(float gx, float gz) { return CellSurface.NormalAt(Grid, gx, gz); }
-
-        /// <summary>
-        /// A cell fans eight triangles from its centre, so it creases along BOTH diagonals.
-        /// The columns on the anti-diagonal are the ones that need the other fold.
-        /// </summary>
-        public bool SwapCapDiagonal(int cx, int cz, int ix, int iz, int columnsPerCell)
-        {
-            return ix + iz == columnsPerCell - 1;
-        }
-    }
-
     /// <summary>The vertex model as a ground surface: one height per shared vertex.</summary>
     public sealed class VertexGround : IGroundSurface
     {

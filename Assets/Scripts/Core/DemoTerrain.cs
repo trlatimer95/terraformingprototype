@@ -102,17 +102,6 @@ namespace Terraform.Core
 
         // ---- application ------------------------------------------------------
 
-        /// <summary>Cell model: one sample per cell, taken at its centre.</summary>
-        public static void Apply(CellGrid grid, float baseMetres)
-        {
-            for (int cz = 0; cz < grid.CellsZ; cz++)
-                for (int cx = 0; cx < grid.CellsX; cx++)
-                {
-                    float m = SampleMetres(cx + 0.5f, cz + 0.5f, grid.CellsX, grid.CellsZ, baseMetres);
-                    grid.SetRaw(cx, cz, CellGrid.SnapRaw(m, CellGrid.GenerationStepUnits));
-                }
-        }
-
         /// <summary>Vertex model: one sample per vertex, from the same function.</summary>
         public static void Apply(HeightGrid grid, float baseMetres)
         {

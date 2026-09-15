@@ -30,7 +30,7 @@ namespace Terraform.Play
     /// The risk is LOD: raise the pixel error and the terrain moves its vertices while the
     /// patch does not. That is the thing to watch, and it only shows from a distance.
     /// </summary>
-    public sealed class NativeHybridBootstrap : MonoBehaviour, IWorldBootstrap
+    public sealed class NativeHybridBootstrap : MonoBehaviour
     {
         [Header("World")]
         public float WorldMetres = 64f;

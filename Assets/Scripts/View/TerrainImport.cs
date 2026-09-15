@@ -149,25 +149,6 @@ namespace Terraform.View
             return floorMetres - lowest;
         }
 
-        /// <summary>Cell model: one sample per cell, taken at its centre.</summary>
-        public static void Apply(CellGrid grid, Source src, Vector2 origin, float stride, float offset)
-        {
-            if (!src.Valid) return;
-
-            for (int cz = 0; cz < grid.CellsZ; cz++)
-            {
-                for (int cx = 0; cx < grid.CellsX; cx++)
-                {
-                    float m = WindowMetres(src, origin, stride,
-                                           (cx + 0.5f) * grid.CellSize,
-                                           (cz + 0.5f) * grid.CellSize, offset);
-
-                    grid.SetRaw(cx, cz, CellGrid.SnapRaw(m, CellGrid.GenerationStepUnits));
-                    grid.SetFlat(cx, cz, false);
-                }
-            }
-        }
-
         /// <summary>Vertex model: one sample per vertex, from the same window.</summary>
         public static void Apply(HeightGrid grid, Source src, Vector2 origin, float stride, float offset)
         {
@@ -181,39 +162,6 @@ namespace Terraform.View
 
                     grid.SetRaw(vx, vz, HeightGrid.SnapRaw(m, HeightGrid.GenerationStepUnits));
                 }
-        }
-
-        /// <summary>
-        /// Steepest step between neighbouring cells in the window, in metres.
-        ///
-        /// Reported at import because generated ground routinely arrives steeper than the
-        /// angle-of-repose guard allows. That is not a fault, but it does change what the
-        /// tools will let you do, and it is better seen in the log than discovered as
-        /// "the tools do not work on that hill".
-        /// </summary>
-        public static float SteepestStepMetres(CellGrid grid)
-        {
-            int worst = 0;
-
-            for (int cz = 0; cz < grid.CellsZ; cz++)
-                for (int cx = 0; cx < grid.CellsX; cx++)
-                {
-                    int here = grid.GetRaw(cx, cz);
-
-                    if (cx + 1 < grid.CellsX)
-                    {
-                        int d = Mathf.Abs(here - grid.GetRaw(cx + 1, cz));
-                        if (d > worst) worst = d;
-                    }
-
-                    if (cz + 1 < grid.CellsZ)
-                    {
-                        int d = Mathf.Abs(here - grid.GetRaw(cx, cz + 1));
-                        if (d > worst) worst = d;
-                    }
-                }
-
-            return worst * CellGrid.MetresPerUnit;
         }
 
 
