@@ -147,15 +147,23 @@ namespace Terraform.Play
         /// Measured along the ray, the eye's own height used up most of it: ground falling away downhill
         /// was out of reach a vertex or two out, while a slope rising in front could be reached four away.
         /// Up and down are limited separately, so a cliff edge does not reach the valley floor.
+        ///
+        /// A hair-thin sphere backs the ray up, because a ray running exactly along the line where two
+        /// terrain tiles meet passes between them and hits neither -- which is what a player standing on
+        /// a seam and looking along it aims with. The ray is tried first, so ordinary aim is exact.
         /// </summary>
         bool CastWithinReach(Ray ray, out RaycastHit hit)
         {
-            if (!Physics.Raycast(ray, out hit, Reach * 3f)) return false;
+            float range = Reach * 3f;
+            if (!Physics.Raycast(ray, out hit, range) && !Physics.SphereCast(ray, SeamTolerance, out hit, range)) return false;
 
             Vector3 offset = hit.point - ray.origin;
             float across = new Vector2(offset.x, offset.z).magnitude;
             return across <= Reach && offset.y >= -(Reach + 2f) && offset.y <= Reach;
         }
+
+        /// <summary>Two centimetres: wide enough to catch a seam, too thin to shift where anyone is aiming.</summary>
+        const float SeamTolerance = 0.02f;
 
         public string GroundReport()
         {

@@ -109,6 +109,7 @@ namespace Terraform.Play
 
             // Looking down at the vertex from a standing eye a couple of metres away.
             Vector3 eye = new Vector3(vertex.x - 1.5f, before + 1.6f, vertex.z);
+
             string note = null;
             for (int i = 0; i < 5; i++)
             {
