@@ -1,7 +1,9 @@
-// Open water for the built-in pipeline: one flat surface at sea level, coloured by how much water the
-// eye looks through (the scene depth behind it), with moving ripples in the normal, the sky reflected at
-// grazing angles, the sun's glint, and a pale edge where it meets the shore. No textures, so nothing to
-// import or lose.
+// Open water for the Universal Render Pipeline: one flat surface at sea level, coloured by how much
+// water the eye looks through (the scene depth behind it), with moving ripples in the normal, the sky
+// reflected at grazing angles, the sun's glint, and a pale edge where it meets the shore. No textures,
+// so nothing to import or lose.
+//
+// Needs Depth Texture enabled on the URP asset. Without it every pixel reads as infinitely deep.
 Shader "Terraform/Water"
 {
     Properties
@@ -20,42 +22,46 @@ Shader "Terraform/Water"
 
     SubShader
     {
-        Tags { "Queue"="Transparent-10" "RenderType"="Transparent" "IgnoreProjector"="True" }
+        Tags { "RenderPipeline"="UniversalPipeline" "Queue"="Transparent-10" "RenderType"="Transparent" "IgnoreProjector"="True" }
 
         Pass
         {
-            Tags { "LightMode"="ForwardBase" }
+            Name "Water"
+            Tags { "LightMode"="UniversalForward" }
             ZWrite Off
             Cull Off
             Blend SrcAlpha OneMinusSrcAlpha
 
-            CGPROGRAM
+            HLSLPROGRAM
             #pragma vertex vert
             #pragma fragment frag
             #pragma target 3.0
-            #include "UnityCG.cginc"
-            #include "Lighting.cginc"
 
-            UNITY_DECLARE_DEPTH_TEXTURE(_CameraDepthTexture);
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareDepthTexture.hlsl"
 
-            fixed4 _ShallowColor, _DeepColor, _FoamColor;
-            float _DepthRange, _ShoreFade, _FoamWidth, _WaveStrength, _WaveScale, _WaveSpeed, _Glint;
+            CBUFFER_START(UnityPerMaterial)
+                half4 _ShallowColor, _DeepColor, _FoamColor;
+                float _DepthRange, _ShoreFade, _FoamWidth, _WaveStrength, _WaveScale, _WaveSpeed, _Glint;
+            CBUFFER_END
 
-            struct v2f
+            struct Attributes { float4 positionOS : POSITION; };
+
+            struct Varyings
             {
-                float4 pos : SV_POSITION;
+                float4 positionCS : SV_POSITION;
                 float3 world : TEXCOORD0;
                 float4 screen : TEXCOORD1;
-                float eyeDepth : TEXCOORD2;
             };
 
-            v2f vert(appdata_base v)
+            Varyings vert(Attributes input)
             {
-                v2f o;
-                o.pos = UnityObjectToClipPos(v.vertex);
-                o.world = mul(unity_ObjectToWorld, v.vertex).xyz;
-                o.screen = ComputeScreenPos(o.pos);
-                COMPUTE_EYEDEPTH(o.eyeDepth);
+                Varyings o;
+                VertexPositionInputs p = GetVertexPositionInputs(input.positionOS.xyz);
+                o.positionCS = p.positionCS;
+                o.world = p.positionWS;
+                o.screen = ComputeScreenPos(p.positionCS);
                 return o;
             }
 
@@ -72,44 +78,44 @@ Shader "Terraform/Water"
                 return slope;
             }
 
-            fixed4 frag(v2f i, fixed facing : VFACE) : SV_Target
+            half4 frag(Varyings i, half facing : VFACE) : SV_Target
             {
-                float3 toEye = _WorldSpaceCameraPos - i.world;
-                float distance = length(toEye);
-                float3 V = toEye / distance;
+                float3 toEye = GetCameraPositionWS() - i.world;
+                float distanceToEye = length(toEye);
+                float3 V = toEye / distanceToEye;
 
                 // How much water is behind this pixel along the view.
-                float sceneDepth = LinearEyeDepth(SAMPLE_DEPTH_TEXTURE_PROJ(_CameraDepthTexture, UNITY_PROJ_COORD(i.screen)));
-                float column = max(0, sceneDepth - i.eyeDepth);
+                float2 uv = i.screen.xy / i.screen.w;
+                float sceneDepth = LinearEyeDepth(SampleSceneDepth(uv), _ZBufferParams);
+                float surfaceDepth = LinearEyeDepth(i.positionCS.z, _ZBufferParams);
+                float column = max(0, sceneDepth - surfaceDepth);
 
                 // Ripples fade out with distance before they can shimmer.
-                float fade = saturate(1 - distance / 400);
-                float2 slope = WaveSlope(i.world.xz, _Time.y * _WaveSpeed) * _WaveStrength * 0.25 * fade;
+                float fade = saturate(1 - distanceToEye / 400);
+                float2 slope = WaveSlope(i.world.xz, _TimeParameters.x * _WaveSpeed) * _WaveStrength * 0.25 * fade;
                 float3 N = normalize(float3(-slope.x, 1, -slope.y));
 
-                if (facing < 0.5)
-                {
-                    // From underneath: the surface is a bright, murky ceiling.
-                    return fixed4(_ShallowColor.rgb * 0.8, 0.85);
-                }
+                // From underneath: the surface is a bright, murky ceiling.
+                if (facing < 0.5) return half4(_ShallowColor.rgb * 0.8, 0.85);
 
-                float3 L = normalize(_WorldSpaceLightPos0.xyz);
+                Light sun = GetMainLight();
+                float3 L = normalize(sun.direction);
+
                 float depthT = saturate(column / _DepthRange);
-                fixed3 body = lerp(_ShallowColor.rgb, _DeepColor.rgb, depthT);
-                float alpha = lerp(_ShallowColor.a, _DeepColor.a, depthT);
+                half3 body = lerp(_ShallowColor.rgb, _DeepColor.rgb, depthT);
+                half alpha = lerp(_ShallowColor.a, _DeepColor.a, depthT);
 
-                fixed3 ambient = ShadeSH9(float4(0, 1, 0, 1));
-                fixed3 lit = body * (ambient + _LightColor0.rgb * (0.35 + 0.65 * saturate(dot(N, L))));
+                half3 ambient = SampleSH(float3(0, 1, 0));
+                half3 lit = body * (ambient + sun.color * (0.35 + 0.65 * saturate(dot(N, L))));
 
                 float3 R = reflect(-V, N);
-                half4 skyData = UNITY_SAMPLE_TEXCUBE(unity_SpecCube0, R);
-                half3 sky = DecodeHDR(skyData, unity_SpecCube0_HDR);
+                half3 sky = GlossyEnvironmentReflection(R, i.world, 0.05, 1.0, uv);
                 float fresnel = 0.02 + 0.98 * pow(1 - saturate(dot(N, V)), 5);
 
                 float3 H = normalize(L + V);
                 float glint = pow(saturate(dot(N, H)), 600) * _Glint;
 
-                fixed3 colour = lerp(lit, sky, fresnel * 0.85) + _LightColor0.rgb * glint;
+                half3 colour = lerp(lit, sky, fresnel * 0.85) + sun.color * glint;
                 alpha = saturate(max(alpha, fresnel) + glint);
 
                 // Foam where the water is shallow against the shore, broken up by the ripples.
@@ -119,9 +125,11 @@ Shader "Terraform/Water"
 
                 // No hard line where the surface meets the ground.
                 alpha *= saturate(column / _ShoreFade);
-                return fixed4(colour, alpha);
+                return half4(colour, alpha);
             }
-            ENDCG
+            ENDHLSL
         }
     }
+
+    FallBack "Universal Render Pipeline/Unlit"
 }

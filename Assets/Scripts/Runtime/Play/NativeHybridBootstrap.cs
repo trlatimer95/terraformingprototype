@@ -573,6 +573,7 @@ namespace Terraform.Play
             if (m.HasProperty("_BaseColor")) m.SetColor("_BaseColor", colour);
             if (m.HasProperty("_Color")) m.SetColor("_Color", colour);
             if (m.HasProperty("_Glossiness")) m.SetFloat("_Glossiness", 0.03f);
+            if (m.HasProperty("_Smoothness")) m.SetFloat("_Smoothness", 0.03f);   // URP's name for the same thing
             if (m.HasProperty("_Metallic")) m.SetFloat("_Metallic", 0f);
             return m;
         }

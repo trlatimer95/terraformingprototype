@@ -6,11 +6,11 @@ using UnityEngine;
 namespace Terraform.EditorTools
 {
     /// <summary>
-    /// Materials imported from a project on another render pipeline -- an HDRP Gaia world brought
-    /// into this built-in one -- arrive pointing at shader graphs this project does not have, and draw
-    /// magenta. This moves them onto built-in shaders, keeping their textures: bark and other solid
-    /// surfaces onto Standard, anything that was alpha-cut (needles, leaves, grass) onto the
-    /// double-sided foliage shader.
+    /// Materials imported from a project on another render pipeline -- an HDRP Gaia world brought into
+    /// this URP one -- arrive pointing at shader graphs this project does not have, and draw magenta.
+    /// This moves them onto URP's own Lit shader, keeping their textures: solid surfaces such as bark as
+    /// they are, and anything that was alpha-cut (needles, leaves, grass) with alpha clipping on and both
+    /// faces drawn, since a grass card seen from behind must not vanish.
     ///
     /// Only materials whose shader is missing are touched; anything that already renders is left alone.
     ///
@@ -19,13 +19,11 @@ namespace Terraform.EditorTools
     /// </summary>
     public static class ForeignMaterials
     {
-        const string FoliageShader = "Terraform/Foliage Cutout";
-
         [MenuItem("Terraform/Fix Materials With Missing Shaders")]
         static void FromMenu()
         {
             int fixedCount = Fix("Assets");
-            EditorUtility.DisplayDialog("Fix Materials", fixedCount + " material(s) moved onto built-in shaders. See the console for the list.", "OK");
+            EditorUtility.DisplayDialog("Fix Materials", fixedCount + " material(s) moved onto URP shaders. See the console for the list.", "OK");
         }
 
         public static void FromCommandLine()
@@ -42,13 +40,13 @@ namespace Terraform.EditorTools
 
         public static int Fix(string folder)
         {
-            Shader standard = Shader.Find("Standard");
-            Shader foliage = Shader.Find(FoliageShader);
-            if (standard == null || foliage == null)
+            Shader lit = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
+            if (lit == null)
             {
-                Debug.LogErrorFormat("[ForeignMaterials] missing a target shader: Standard {0}, {1} {2}", standard != null, FoliageShader, foliage != null);
+                Debug.LogError("[ForeignMaterials] neither URP Lit nor Standard resolved; nothing to move materials onto.");
                 return 0;
             }
+            bool urp = lit.name.StartsWith("Universal");
 
             int count = 0;
             foreach (string guid in AssetDatabase.FindAssets("t:Material", new[] { folder }))
@@ -68,21 +66,28 @@ namespace Terraform.EditorTools
                 float cutoff = Mathf.Max(SavedFloat(saved, "_Cutoff"), SavedFloat(saved, "_AlphaCutoff"));
                 if (cutout && cutoff <= 0f) cutoff = 0.5f;
 
-                m.shader = cutout ? foliage : standard;
-                m.SetTexture("_MainTex", albedo);
+                m.shader = lit;
+                m.SetTexture(urp ? "_BaseMap" : "_MainTex", albedo);
                 m.SetTexture("_BumpMap", normal);
-                m.SetColor("_Color", Color.white);
-                m.SetFloat("_Glossiness", 0.05f);
+                m.SetColor(urp ? "_BaseColor" : "_Color", Color.white);
+                m.SetFloat(urp ? "_Smoothness" : "_Glossiness", 0.05f);
+                m.SetFloat("_Metallic", 0f);
+                m.renderQueue = -1;
+
+                if (normal != null) m.EnableKeyword("_NORMALMAP");
 
                 if (cutout)
                 {
                     m.SetFloat("_Cutoff", cutoff);
-                    m.renderQueue = -1;
-                }
-                else
-                {
-                    m.SetFloat("_Metallic", 0f);
-                    if (normal != null) m.EnableKeyword("_NORMALMAP");
+                    m.EnableKeyword("_ALPHATEST_ON");
+                    if (urp)
+                    {
+                        // Leaves and grass are cards: clipped, and drawn from both sides or half of each
+                        // one disappears depending on where it is looked at from.
+                        m.SetFloat("_AlphaClip", 1f);
+                        m.SetFloat("_Cull", 0f);
+                        m.doubleSidedGI = true;
+                    }
                 }
 
                 m.enableInstancing = true;
@@ -95,7 +100,7 @@ namespace Terraform.EditorTools
             }
 
             AssetDatabase.SaveAssets();
-            Debug.LogFormat("[ForeignMaterials] {0} material(s) under {1} moved onto built-in shaders", count, folder);
+            Debug.LogFormat("[ForeignMaterials] {0} material(s) under {1} moved onto {2}", count, folder, lit.name);
             return count;
         }
 

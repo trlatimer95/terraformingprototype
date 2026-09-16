@@ -256,6 +256,7 @@ namespace Terraform.View
 
             if (m.HasProperty("_BaseColor")) m.SetColor("_BaseColor", tint);
             if (m.HasProperty("_Color")) m.SetColor("_Color", tint);
+            if (m.HasProperty("_Smoothness")) m.SetFloat("_Smoothness", 0.03f);
         }
 
         /// <summary>First texture whose name contains the word, or the nth as a fallback.</summary>

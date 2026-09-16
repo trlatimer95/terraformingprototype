@@ -84,7 +84,7 @@ namespace Terraform.View
 
         public static string[] TerrainShaders
         {
-            get { return new[] { "Nature/Terrain/Standard", "Universal Render Pipeline/Terrain/Lit", "Nature/Terrain/Diffuse" }; }
+            get { return new[] { "Universal Render Pipeline/Terrain/Lit", "Nature/Terrain/Standard", "Nature/Terrain/Diffuse" }; }
         }
 
         // Procedural first: it needs no textures, so the build ships no sky art at all.
