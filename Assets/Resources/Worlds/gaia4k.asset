@@ -1,0 +1,89 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: ca8f1c214c3ec40498ed1b780d60e7fc, type: 3}
+  m_Name: gaia4k
+  m_EditorClassIdentifier: Terraform.Runtime::Terraform.View.WorldBake
+  Data: {fileID: 4900000, guid: 6c474f7d06d10724a8d95138541e771c, type: 3}
+  Layers:
+  - {fileID: 8574412962073106934, guid: 0b3146ff6fd40a741a888a33bf7fa125, type: 2}
+  - {fileID: 8574412962073106934, guid: de6b5862ecb3df644996e718887ddf0c, type: 2}
+  - {fileID: 8574412962073106934, guid: ca36144bff9aefc44baef0f504fef53d, type: 2}
+  - {fileID: 8574412962073106934, guid: bc52790c19653bb4ca829a8e2201a73b, type: 2}
+  SurfaceDiffuse: {fileID: 2800000, guid: fd357fef23a798b4982d7b06c0ad9f7f, type: 3}
+  Trees: {fileID: 4900000, guid: 06eb6d997f2397f44aa254c1e06913e5, type: 3}
+  TreePrefabs:
+  - {fileID: 3971247770807929274, guid: 7a69b0670b5c0e149863a33410944c9a, type: 3}
+  TreeBendFactors:
+  - 0
+  Details: {fileID: 4900000, guid: 55256ccf1714d494a8eb3c67dd61adf9, type: 3}
+  DetailKinds:
+  - Prefab: {fileID: 919132149155446097, guid: 7e4e88ad6a621884f9a65f797c3da17a, type: 3}
+    Texture: {fileID: 0}
+    UsePrototypeMesh: 1
+    UseInstancing: 1
+    RenderMode: 1
+    MinWidth: 1
+    MaxWidth: 2
+    MinHeight: 1
+    MaxHeight: 2
+    NoiseSeed: 0
+    NoiseSpread: 0.3
+    HoleEdgePadding: 0
+    HealthyColor: {r: 1, g: 1, b: 1, a: 1}
+    DryColor: {r: 1, g: 1, b: 1, a: 1}
+    Density: 1
+    AlignToGround: 1
+    PositionJitter: 100
+    UseDensityScaling: 1
+    TargetCoverage: 1
+  - Prefab: {fileID: 919132149155446097, guid: 48f7ec95365984f408fee7d6cfadf35f, type: 3}
+    Texture: {fileID: 0}
+    UsePrototypeMesh: 1
+    UseInstancing: 1
+    RenderMode: 1
+    MinWidth: 3
+    MaxWidth: 4
+    MinHeight: 3
+    MaxHeight: 3
+    NoiseSeed: 0
+    NoiseSpread: 0.3
+    HoleEdgePadding: 0
+    HealthyColor: {r: 1, g: 1, b: 1, a: 1}
+    DryColor: {r: 1, g: 1, b: 1, a: 1}
+    Density: 1
+    AlignToGround: 0.25
+    PositionJitter: 100
+    UseDensityScaling: 1
+    TargetCoverage: 1
+  DetailScatterMode: 1
+  DetailPatchResolution: 16
+  WavingGrassStrength: 0.3
+  WavingGrassAmount: 0.1
+  WavingGrassSpeed: 0.2
+  WavingGrassTint: {r: 0.7058824, g: 0.7058824, b: 0.7058824, a: 1}
+  HasSpawn: 0
+  Spawn: {x: 0, y: 0, z: 0}
+  SpawnYaw: 0
+  HasSea: 1
+  SeaLevel: 38
+  SourceScene: Assets/Scenes/Sources/Gaia4k.unity
+  WorldMetres: 4096
+  CellSize: 1
+  SplatResolution: 4096
+  HeightOffset: 4
+  HeightRange: 264
+  SampleOrigin: {x: 0, y: 0}
+  SampleStride: 1
+  SampleFloorMetres: 4
+  TreeCount: 31491
+  DetailResolution: 2048
+  BakedAt: 2026-09-14 23:07
