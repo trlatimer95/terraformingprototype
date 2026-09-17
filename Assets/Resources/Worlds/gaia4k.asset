@@ -70,9 +70,9 @@ MonoBehaviour:
   WavingGrassAmount: 0.1
   WavingGrassSpeed: 0.2
   WavingGrassTint: {r: 0.7058824, g: 0.7058824, b: 0.7058824, a: 1}
-  HasSpawn: 0
-  Spawn: {x: 0, y: 0, z: 0}
-  SpawnYaw: 0
+  HasSpawn: 1
+  Spawn: {x: 1108.4, y: 51.82, z: 590.92}
+  SpawnYaw: 306.92227
   HasSea: 1
   SeaLevel: 38
   SourceScene: Assets/Scenes/Sources/Gaia4k.unity
@@ -86,4 +86,4 @@ MonoBehaviour:
   SampleFloorMetres: 4
   TreeCount: 31491
   DetailResolution: 2048
-  BakedAt: 2026-09-14 23:07
+  BakedAt: 2026-09-15 22:40
