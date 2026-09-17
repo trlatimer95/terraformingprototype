@@ -24,6 +24,16 @@ namespace Terraform.View
         /// <summary>Where the range is measured from: set each frame, before anything re-aims the camera.</summary>
         public Vector3 Viewer;
 
+        /// <summary>
+        /// Every place the range is measured from, when there is more than one -- on a server, every player.
+        /// A tile is detailed when any of them is in range. When this holds anything, Viewer is ignored.
+        ///
+        /// A server that measured from one point would build collision for tunnels near that point only:
+        /// a player digging a kilometre away would be standing inside intact terrain collision in their
+        /// own tunnel.
+        /// </summary>
+        public readonly List<Vector3> Viewers = new List<Vector3>();
+
         public float BuildMs { get; private set; }
         public float CookMs { get; private set; }
         public int EditBricks { get; private set; }
@@ -253,7 +263,18 @@ namespace Terraform.View
             float z = grid.Origin.z + (tz + 0.5f) * tileMetres;
             var centre = new Vector3(x, VertexSurface.MetresAtWorld(grid, x, z), z);
 
-            return Vector3.Distance(Viewer, centre) - tileMetres * 0.70710678f;
+            float nearest;
+            if (Viewers.Count == 0)
+            {
+                nearest = Vector3.Distance(Viewer, centre);
+            }
+            else
+            {
+                nearest = float.MaxValue;
+                for (int i = 0; i < Viewers.Count; i++) nearest = Mathf.Min(nearest, Vector3.Distance(Viewers[i], centre));
+            }
+
+            return nearest - tileMetres * 0.70710678f;
         }
 
         /// <summary>Decided on first asking, so ground dug beside the viewer shows at once.</summary>

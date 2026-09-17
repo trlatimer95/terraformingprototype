@@ -59,6 +59,9 @@ namespace Terraform.Play
         DugGroundRenderer _dug;
         Camera _cam;
 
+        /// <summary>Choose sculpt or flatten without a key press, for scripted runs.</summary>
+        public void SetSurfaceTool(SurfaceTool tool) { Tool = tool; }
+
         /// <summary>Show a message on the readout, for things done outside the tool.</summary>
         public void SetNote(string note) { Note = note; }
 

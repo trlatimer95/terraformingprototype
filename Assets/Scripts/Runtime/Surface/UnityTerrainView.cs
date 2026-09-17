@@ -28,10 +28,12 @@ namespace Terraform.View
         /// DelayLod: SetHeightsDelayLOD, with the level-of-detail rebuild (SyncHeightmap) run once
         /// at the end of the frame, however many edits the frame made.
         /// Batched: the same, but the rebuild runs at most every BatchSeconds.
+        /// Server: SetHeightsDelayLOD and never the rebuild. Level of detail only matters to drawing;
+        /// collision takes the new heights without it, and a server draws nothing.
         ///
-        /// Chosen with -heightWrite immediate|delay|batched. Immediate by default.
+        /// Chosen with -heightWrite immediate|delay|batched|server. Immediate by default.
         /// </summary>
-        public enum HeightWrite { Immediate, DelayLod, Batched }
+        public enum HeightWrite { Immediate, DelayLod, Batched, Server }
 
         public HeightWrite Mode = HeightWrite.Immediate;
         public float BatchSeconds = 0.25f;
@@ -116,6 +118,7 @@ namespace Terraform.View
             {
                 Mode = args[at + 1] == "delay" ? HeightWrite.DelayLod
                      : args[at + 1] == "batched" ? HeightWrite.Batched
+                     : args[at + 1] == "server" ? HeightWrite.Server
                      : HeightWrite.Immediate;
             }
             Debug.Log("[UnityTerrainView] height writes: " + Mode);
@@ -475,7 +478,7 @@ namespace Terraform.View
 
         void LateUpdate()
         {
-            if (!_lodPending) return;
+            if (!_lodPending || Mode == HeightWrite.Server) return;
             if (Mode == HeightWrite.Batched && Time.unscaledTime - _lodPendingSince < BatchSeconds) return;
 
             FlushLod();
