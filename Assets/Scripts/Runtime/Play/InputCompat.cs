@@ -93,6 +93,7 @@ namespace Terraform.Play
         public static bool SmoothPressed { get { return Down(Key.V); } }
         public static bool MarkersPressed { get { return Down(Key.G); } }
         public static bool SquarePressed { get { return Down(Key.K); } }
+        public static bool LevelLockPressed { get { return Down(Key.F); } }
         public static bool DepositPressed { get { return Down(Key.O); } }
         public static bool PanelPressed { get { return Down(Key.F1); } }
 
@@ -154,6 +155,7 @@ namespace Terraform.Play
         public static bool SmoothPressed { get { return Input.GetKeyDown(KeyCode.V); } }
         public static bool MarkersPressed { get { return Input.GetKeyDown(KeyCode.G); } }
         public static bool SquarePressed { get { return Input.GetKeyDown(KeyCode.K); } }
+        public static bool LevelLockPressed { get { return Input.GetKeyDown(KeyCode.F); } }
         public static bool DepositPressed { get { return Input.GetKeyDown(KeyCode.O); } }
         public static bool PanelPressed { get { return Input.GetKeyDown(KeyCode.F1); } }
 
@@ -196,6 +198,7 @@ namespace Terraform.Play
         public static bool SmoothPressed { get { return false; } }
         public static bool MarkersPressed { get { return false; } }
         public static bool SquarePressed { get { return false; } }
+        public static bool LevelLockPressed { get { return false; } }
         public static bool DepositPressed { get { return false; } }
         public static bool PanelPressed { get { return false; } }
 

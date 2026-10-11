@@ -45,6 +45,7 @@ namespace Terraform.View
 
         public bool Initialise(HeightGrid grid, float heightRange, Color surfaceColour, int perSide)
         {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
             _grid = grid;
             _perSide = Mathf.Max(1, perSide);
 
@@ -67,12 +68,24 @@ namespace Terraform.View
                     go.transform.SetParent(transform, false);
 
                     UnityTerrainView tile = go.AddComponent<UnityTerrainView>();
-                    Valid &= tile.Initialise(grid, heightRange, surfaceColour, tx * _tileCells, tz * _tileCells, _tileCells);
+                    Valid &= tile.Initialise(grid, heightRange, surfaceColour, tx * _tileCells, tz * _tileCells, _tileCells, true);
                     _tiles.Add(tile);
                 }
             }
 
             if (!Valid) return false;
+
+            // Working out each tile's heights is arithmetic over plain arrays, and no tile reads
+            // another's, so every tile's square is prepared at once across the machine's cores.
+            long createdMs = watch.ElapsedMilliseconds;
+            System.Threading.Tasks.Parallel.For(0, _tiles.Count, i => _tiles[i].PrepareHeights());
+            long preparedMs = watch.ElapsedMilliseconds;
+
+            // The handover to Unity, and the level-of-detail and collision rebuild each tile put off,
+            // are main-thread work: done here, once, with every tile's heights already in place.
+            for (int i = 0; i < _tiles.Count; i++) _tiles[i].UploadHeights(true);
+            long uploadedMs = watch.ElapsedMilliseconds;
+            for (int i = 0; i < _tiles.Count; i++) _tiles[i].FlushHeights();
 
             // Neighbours, so each terrain's level of detail matches along the edges it shares.
             // Without them a distant seam cracks open wherever the two sides simplify differently.
@@ -88,7 +101,11 @@ namespace Terraform.View
                 }
             }
 
-            Debug.LogFormat("[TiledTerrainView] {0} x {0} terrain tiles of {1} cells", _perSide, _tileCells);
+            Debug.LogFormat("[TiledTerrainView] {0} x {0} terrain tiles of {1} cells built in {2} ms " +
+                            "({3} ms creating, {4} ms working out heights on {5} cores, {6} ms handing them over, {7} ms rebuilding detail and collision)",
+                            _perSide, _tileCells, watch.ElapsedMilliseconds,
+                            createdMs, preparedMs - createdMs, System.Environment.ProcessorCount,
+                            uploadedMs - preparedMs, watch.ElapsedMilliseconds - uploadedMs);
             return true;
         }
 

@@ -5,69 +5,92 @@ using Terraform.Core;
 namespace Terraform.View
 {
     /// <summary>
-    /// The cell grid drawn onto the ground itself.
+    /// The cell grid drawn onto the ground itself, coloured by how far each point stands from the
+    /// height in focus.
     ///
-    /// Height numbers say what the ground is doing; they do not show it. Reading whether a
-    /// patch is level from a scatter of decimals means comparing them pair by pair, and on
-    /// textured ground the surface gives almost nothing away -- a tenth of a metre across a
-    /// metre is invisible against grass.
+    /// Height numbers say what the ground is doing; they do not show it. Reading whether a patch is
+    /// level from a scatter of decimals means comparing them pair by pair, and on textured ground
+    /// the surface gives almost nothing away -- a tenth of a metre across a metre is invisible
+    /// against grass.
     ///
-    /// Ribbons along the cell edges turn that into a shape question. Level ground puts the
-    /// squares in a plane and the eye finds a plane instantly, while a single vertex left
-    /// behind bends four squares at once.
+    /// So the grid answers the question directly. Green is level with the focus, warm colours stand
+    /// above it and cold ones below, deepening with the distance, and a patch that has arrived turns
+    /// a solid green a player can read in one glance without counting anything. It follows the
+    /// crosshair rather than the feet, because the focus is what someone is working on, and it stops
+    /// a few metres out: past that it is clutter over ground nobody is levelling.
     ///
-    /// They lie ON the surface rather than floating over it: a cell edge runs vertex to
-    /// vertex, which is an edge of the heightfield's own triangulation, so the ribbon
-    /// follows the ground exactly instead of cutting through hills and hovering over dips.
-    /// Only a small vertical lift keeps it out of a z-fight.
+    /// The ribbons lie ON the surface rather than floating over it: a cell edge runs vertex to
+    /// vertex, which is an edge of the heightfield's own triangulation, so the ribbon follows the
+    /// ground exactly instead of cutting through hills and hovering over dips. Only a small vertical
+    /// lift keeps it out of a z-fight.
     ///
-    /// One combined mesh rather than instanced draws, because instancing needs the shader
-    /// to support it and this has to work with whatever material the library resolves --
-    /// the same constraint that turns a player build magenta when it is ignored.
+    /// One combined mesh carrying vertex colours, rather than a material per shade or instanced
+    /// draws, because both of those need something of the shader -- and this has to work with
+    /// whatever the material library resolves, the same constraint that turns a player build
+    /// magenta when it is ignored.
     /// </summary>
     public sealed class VertexMarkers : MonoBehaviour
     {
         public bool Show = true;
 
         /// <summary>Ribbon width in metres. Thin enough to read as a line, not a path.</summary>
-        public float Size = 0.03f;
+        public float Size = 0.05f;
 
-        /// <summary>How far the grid is drawn. Beyond this it is clutter.</summary>
-        public float Range = 14f;
+        /// <summary>How far around the crosshair the grid is drawn. Beyond this it is clutter.</summary>
+        public float Range = 7f;
 
         /// <summary>Lift off the surface. Just enough to win the depth test.</summary>
         public float Lift = 0.02f;
 
+        /// <summary>Within this of the focus counts as level: one height unit, 5 cm.</summary>
+        public float FlatTolerance = HeightGrid.MetresPerUnit;
+
+        /// <summary>
+        /// A difference this far from the focus is drawn at full red or full blue.
+        ///
+        /// A metre rather than the half the Digger demo used, because this grid is always on, over
+        /// natural ground as well as a building site. At half a metre a hillside saturates to a wall
+        /// of solid red that says only "not level", where the point of the ramp is to show how far
+        /// off, and which way, before any number is read.
+        /// </summary>
+        public float FullScale = 1f;
+
+        // The Digger demo's ramp, which is the one players read well: level is unmistakable, and
+        // which way a point is out is clear before you read any number.
+        static readonly Color Flat = new Color(0.25f, 1f, 0.4f);
+        static readonly Color SlightlyHigh = new Color(1f, 0.85f, 0.2f);
+        static readonly Color VeryHigh = new Color(1f, 0.2f, 0.1f);
+        static readonly Color SlightlyLow = new Color(0.35f, 0.9f, 1f);
+        static readonly Color VeryLow = new Color(0.2f, 0.3f, 1f);
+
         HeightGrid _grid;
-        Transform _eye;
 
         Mesh _mesh;
         MeshRenderer _renderer;
 
         int _version = -1;
-        int _centreVx = int.MinValue;
-        int _centreVz = int.MinValue;
-        int _targetVx = int.MinValue;
-        int _targetVz = int.MinValue;
+        int _focusVx = int.MinValue;
+        int _focusVz = int.MinValue;
+        ushort _focusRaw;
         bool _dirty = true;
 
-        static readonly List<Vector3> Verts = new List<Vector3>();
-        static readonly List<int> Plain = new List<int>();
-        static readonly List<int> Target = new List<int>();
+        int _footVx0 = int.MinValue, _footVz0, _footVxCount, _footVzCount;
 
-        public void Initialise(HeightGrid grid, Transform eye, Material plain, Material target)
+        static readonly List<Vector3> Verts = new List<Vector3>();
+        static readonly List<Color> Colours = new List<Color>();
+        static readonly List<int> Tris = new List<int>();
+
+        public void Initialise(HeightGrid grid, Material lines)
         {
             _grid = grid;
-            _eye = eye;
 
             _mesh = new Mesh { name = "Surface Grid" };
             _mesh.MarkDynamic();
-            _mesh.subMeshCount = 2;
 
             gameObject.AddComponent<MeshFilter>().sharedMesh = _mesh;
 
             _renderer = gameObject.AddComponent<MeshRenderer>();
-            _renderer.sharedMaterials = new[] { plain, target };
+            _renderer.sharedMaterial = lines;
             _renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             _renderer.receiveShadows = false;
 
@@ -75,62 +98,103 @@ namespace Terraform.View
         }
 
         /// <summary>
-        /// The vertex under the crosshair. The four cells around it are highlighted, because
-        /// those four are exactly what a sculpt click moves -- the highlight is the footprint
-        /// of the edit, not a decoration.
+        /// Where the crosshair is and what height everything is measured against: the level a pad is
+        /// working toward when one is locked, otherwise the ground under the crosshair itself. The
+        /// grid is drawn around this point, so it is always about what the player is looking at.
         /// </summary>
-        public void SetTarget(int vx, int vz)
+        public void SetFocus(int vx, int vz, ushort focusRaw)
         {
-            if (vx == _targetVx && vz == _targetVz) return;
+            if (vx == _focusVx && vz == _focusVz && focusRaw == _focusRaw) return;
 
-            _targetVx = vx;
-            _targetVz = vz;
+            _focusVx = vx;
+            _focusVz = vz;
+            _focusRaw = focusRaw;
             _dirty = true;
         }
 
+        /// <summary>
+        /// Exactly the vertices the next click will write, drawn at full strength while the rest of
+        /// the grid is dimmer. The highlight is the footprint of the edit, not a decoration, so a
+        /// player sizing a brush sees the ground it will take before committing to it.
+        /// </summary>
+        public void SetFootprint(int vx0, int vz0, int vxCount, int vzCount)
+        {
+            if (vx0 == _footVx0 && vz0 == _footVz0 && vxCount == _footVxCount && vzCount == _footVzCount) return;
+
+            _footVx0 = vx0;
+            _footVz0 = vz0;
+            _footVxCount = vxCount;
+            _footVzCount = vzCount;
+            _dirty = true;
+        }
+
+        /// <summary>The colour a point that far above (+) or below (-) the focus is drawn in.</summary>
+        public Color ColourFor(float difference, float alpha)
+        {
+            float size = Mathf.Abs(difference);
+
+            Color c;
+            if (size <= FlatTolerance)
+            {
+                c = Flat;
+            }
+            else
+            {
+                float t = Mathf.InverseLerp(FlatTolerance, FullScale, size);
+                c = difference > 0f ? Color.Lerp(SlightlyHigh, VeryHigh, t) : Color.Lerp(SlightlyLow, VeryLow, t);
+            }
+
+            c.a = alpha;
+            return c;
+        }
+
+        /// <summary>The height everything is being measured against, in metres.</summary>
+        public float FocusMetres { get { return HeightGrid.ToMetres(_focusRaw); } }
+
         void LateUpdate()
         {
-            if (_grid == null || _eye == null) return;
+            if (_grid == null || _renderer == null) return;
 
             _renderer.enabled = Show;
             if (!Show) return;
 
-            int vx, vz;
-            _grid.WorldToNearestVertex(_eye.position, out vx, out vz);
-
-            if (_grid.Version != _version || vx != _centreVx || vz != _centreVz) _dirty = true;
+            if (_grid.Version != _version) _dirty = true;
             if (!_dirty) return;
 
             _version = _grid.Version;
-            _centreVx = vx;
-            _centreVz = vz;
             _dirty = false;
 
-            Rebuild(vx, vz);
+            Rebuild();
         }
 
-        void Rebuild(int centreVx, int centreVz)
+        void Rebuild()
         {
             Verts.Clear();
-            Plain.Clear();
-            Target.Clear();
+            Colours.Clear();
+            Tris.Clear();
+
+            if (_focusVx == int.MinValue)
+            {
+                _mesh.Clear();
+                return;
+            }
 
             int range = Mathf.CeilToInt(Range / _grid.CellSize);
             float rangeSq = Range * Range;
+            Vector3 focus = _grid.VertexWorld(_focusVx, _focusVz);
 
-            Vector3 eye = _eye.position;
-
-            for (int vz = centreVz - range; vz <= centreVz + range; vz++)
+            for (int vz = _focusVz - range; vz <= _focusVz + range; vz++)
             {
-                for (int vx = centreVx - range; vx <= centreVx + range; vx++)
+                for (int vx = _focusVx - range; vx <= _focusVx + range; vx++)
                 {
                     if (!_grid.InBounds(vx, vz)) continue;
 
                     Vector3 at = _grid.VertexWorld(vx, vz);
-                    if ((at - eye).sqrMagnitude > rangeSq) continue;
+                    float dx = at.x - focus.x, dz = at.z - focus.z;
+                    if (dx * dx + dz * dz > rangeSq) continue;
 
-                    // Each vertex contributes the two edges leaving it, so every edge is
-                    // emitted once rather than once per cell that touches it.
+                    // Each vertex contributes the two edges leaving it, so every edge is emitted
+                    // once rather than once per cell that touches it.
                     Edge(vx, vz, vx + 1, vz);
                     Edge(vx, vz, vx, vz + 1);
                 }
@@ -142,9 +206,8 @@ namespace Terraform.View
                 : UnityEngine.Rendering.IndexFormat.UInt16;
 
             _mesh.SetVertices(Verts);
-            _mesh.subMeshCount = 2;
-            _mesh.SetTriangles(Plain, 0);
-            _mesh.SetTriangles(Target, 1);
+            _mesh.SetColors(Colours);
+            _mesh.SetTriangles(Tris, 0);
             _mesh.RecalculateBounds();
         }
 
@@ -164,31 +227,39 @@ namespace Terraform.View
 
             Vector3 across = Vector3.Cross(Vector3.up, along.normalized) * (Size * 0.5f);
 
-            List<int> tris = Highlighted(ax, az, bx, bz) ? Target : Plain;
+            // The footprint reads at full strength; everything else is there to be read past.
+            float alpha = InFootprint(ax, az) && InFootprint(bx, bz) ? 0.95f : 0.5f;
+
+            Color ca = ColourFor(Difference(ax, az), alpha);
+            Color cb = ColourFor(Difference(bx, bz), alpha);
 
             int i = Verts.Count;
 
-            Verts.Add(a - across);
-            Verts.Add(a + across);
-            Verts.Add(b + across);
-            Verts.Add(b - across);
+            Verts.Add(a - across); Colours.Add(ca);
+            Verts.Add(a + across); Colours.Add(ca);
+            Verts.Add(b + across); Colours.Add(cb);
+            Verts.Add(b - across); Colours.Add(cb);
 
-            tris.Add(i); tris.Add(i + 1); tris.Add(i + 2);
-            tris.Add(i); tris.Add(i + 2); tris.Add(i + 3);
+            Tris.Add(i); Tris.Add(i + 1); Tris.Add(i + 2);
+            Tris.Add(i); Tris.Add(i + 2); Tris.Add(i + 3);
 
-            // Both windings: the ribbon is a flat sliver with no inside, and on a slope you
-            // can easily end up looking at the face that would have been culled.
-            tris.Add(i); tris.Add(i + 2); tris.Add(i + 1);
-            tris.Add(i); tris.Add(i + 3); tris.Add(i + 2);
+            // Both windings: the ribbon is a flat sliver with no inside, and on a slope you can
+            // easily end up looking at the face that would have been culled.
+            Tris.Add(i); Tris.Add(i + 2); Tris.Add(i + 1);
+            Tris.Add(i); Tris.Add(i + 3); Tris.Add(i + 2);
         }
 
-        /// <summary>An edge bounding one of the four cells that share the targeted vertex.</summary>
-        bool Highlighted(int ax, int az, int bx, int bz)
+        float Difference(int vx, int vz)
         {
-            if (_targetVx == int.MinValue) return false;
+            return (_grid.GetRaw(vx, vz) - _focusRaw) * HeightGrid.MetresPerUnit;
+        }
 
-            return Mathf.Abs(ax - _targetVx) <= 1 && Mathf.Abs(az - _targetVz) <= 1
-                && Mathf.Abs(bx - _targetVx) <= 1 && Mathf.Abs(bz - _targetVz) <= 1;
+        bool InFootprint(int vx, int vz)
+        {
+            if (_footVx0 == int.MinValue) return false;
+
+            return vx >= _footVx0 && vx < _footVx0 + _footVxCount
+                && vz >= _footVz0 && vz < _footVz0 + _footVzCount;
         }
 
         void OnDestroy()

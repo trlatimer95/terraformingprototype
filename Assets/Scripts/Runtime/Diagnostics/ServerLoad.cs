@@ -315,7 +315,7 @@ namespace Terraform.Play
             Vector3 eye = target + new Vector3(Mathf.Cos(angle) * 1.5f, 1.6f, Mathf.Sin(angle) * 1.5f);
 
             bool flatten = _random.NextDouble() < 0.3;
-            _scene.Tool.SetSurfaceTool(flatten ? TerraformTool.SurfaceTool.Flatten : TerraformTool.SurfaceTool.Sculpt);
+            _scene.Tool.SetSurfaceTool(flatten ? TerraformTool.SurfaceTool.Level : TerraformTool.SurfaceTool.Sculpt);
 
             var watch = Stopwatch.StartNew();
             string note = _scene.ScriptedTerraform(eye, (target - eye).normalized, _random.NextDouble() < 0.5 ? 1 : -1);

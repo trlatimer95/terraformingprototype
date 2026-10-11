@@ -89,10 +89,14 @@ namespace Terraform.View
             bool splat = data.Weights != null && bake.Layers != null && bake.Layers.Length == data.LayerCount && data.LayerCount > 0;
             if (splat)
             {
+                var watch = System.Diagnostics.Stopwatch.StartNew();
                 TerrainLayer[] layers = TerrainImport.MatteCopies(bake.Layers);
-                foreach (UnityTerrainView tile in _surface.Tiles) PaintTile(tile, data, layers);
-                Debug.LogFormat("[SurfaceDressing] {0} baked layers painted, {1} texels per tile", layers.Length,
-                                _surface.Tiles.Count > 0 ? _surface.Tiles[0].Terrain.terrainData.alphamapResolution : 0);
+                int direct = 0;
+                foreach (UnityTerrainView tile in _surface.Tiles) if (PaintTile(tile, data, layers)) direct++;
+                Debug.LogFormat("[SurfaceDressing] {0} baked layers painted in {1} ms, {2} texels per tile, {3}/{4} tiles written straight to the alphamap",
+                                layers.Length, watch.ElapsedMilliseconds,
+                                _surface.Tiles.Count > 0 ? _surface.Tiles[0].Terrain.terrainData.alphamapResolution : 0,
+                                direct, _surface.Tiles.Count);
             }
 
             _surfaceTexture = bake.SurfaceDiffuse;
@@ -110,8 +114,12 @@ namespace Terraform.View
             TextureDugGround(textures.Count > 0 ? textures.ToArray() : null, options);
         }
 
-        /// <summary>One tile's square of the world paint, nearest texel, at the matching resolution.</summary>
-        static void PaintTile(UnityTerrainView tile, WorldBakeData data, TerrainLayer[] layers)
+        /// <summary>
+        /// One tile's square of the world paint, nearest texel, at the matching resolution.
+        /// Returns true when it went straight into the alphamap texture rather than through
+        /// SetAlphamaps; both paint the same thing.
+        /// </summary>
+        static bool PaintTile(UnityTerrainView tile, WorldBakeData data, TerrainLayer[] layers)
         {
             TerrainData terrain = tile.Terrain.terrainData;
 
@@ -119,6 +127,8 @@ namespace Terraform.View
             int res = Mathf.Clamp(Mathf.ClosestPowerOfTwo(Mathf.Max(1, data.SplatResolution * tile.Cells / data.CellsX)), 16, 4096);
             terrain.alphamapResolution = res;
             terrain.terrainLayers = layers;
+
+            if (PaintTileDirect(tile, terrain, data, res)) return true;
 
             int count = data.LayerCount;
             int n = data.SplatResolution;
@@ -141,6 +151,70 @@ namespace Terraform.View
             }
 
             terrain.SetAlphamaps(0, 0, weights);
+            return false;
+        }
+
+        /// <summary>
+        /// The same paint, written into the terrain's alphamap texture as bytes.
+        ///
+        /// SetAlphamaps wants a float per layer per texel, so a 1024-texel tile of four layers costs a
+        /// 17 MB temporary array and four million float writes, and the bake holds those same values as
+        /// bytes already. Unity keeps one RGBA texture per four layers, one channel each, laid out
+        /// exactly as the bake's rows, so most worlds are a row-by-row copy instead.
+        ///
+        /// Only for the shapes that map cleanly: up to four layers in a single RGBA32 texture. Anything
+        /// else (more layers, another format) falls back to SetAlphamaps, which is always correct.
+        /// </summary>
+        static bool PaintTileDirect(UnityTerrainView tile, TerrainData terrain, WorldBakeData data, int res)
+        {
+            int count = data.LayerCount;
+
+            // A server has no GPU to upload a texture to, and paints only so the simulation can ask
+            // what a column is made of; SetAlphamaps keeps that CPU-side path exactly as it was.
+            if (!HasGraphics || count > 4 || terrain.alphamapTextureCount != 1) return false;
+
+            Texture2D map = terrain.alphamapTextures[0];
+            if (map == null || map.format != TextureFormat.RGBA32 || map.width != res || map.height != res) return false;
+
+            int n = data.SplatResolution;
+            var pixels = new byte[res * res * 4];
+
+            // One tile texel per world texel, four layers packed as the texture already wants them:
+            // then a row of paint is the same bytes in the same order, and copies in one go.
+            bool aligned = n == data.CellsX && res == tile.Cells && count == 4;
+
+            for (int z = 0; z < res; z++)
+            {
+                float vz = tile.OriginVertexZ + (z + 0.5f) * tile.Cells / res;
+                int sz = Mathf.Clamp(Mathf.FloorToInt(vz / data.CellsZ * n), 0, n - 1);
+                int row = z * res * 4;
+
+                if (aligned)
+                {
+                    int sx0 = Mathf.Clamp(Mathf.FloorToInt((tile.OriginVertexX + 0.5f) / data.CellsX * n), 0, n - 1);
+                    System.Buffer.BlockCopy(data.Weights, (sz * n + sx0) * count, pixels, row, res * 4);
+                    continue;
+                }
+
+                for (int x = 0; x < res; x++)
+                {
+                    float vx = tile.OriginVertexX + (x + 0.5f) * tile.Cells / res;
+                    int sx = Mathf.Clamp(Mathf.FloorToInt(vx / data.CellsX * n), 0, n - 1);
+
+                    int at = (sz * n + sx) * count;
+                    int to = row + x * 4;
+                    for (int c = 0; c < count; c++) pixels[to + c] = data.Weights[at + c];
+                }
+            }
+
+            map.SetPixelData(pixels, 0);
+            map.Apply(map.mipmapCount > 1, false);
+
+            // Unity caches the alphamap on the CPU as well; without this the terrain keeps drawing the
+            // old paint and GetAlphamaps returns it too. The CPU copy can catch up when Unity likes:
+            // we wrote it ourselves, and nothing reads it back on this path.
+            terrain.DirtyTextureRegion(TerrainData.AlphamapTextureName, new RectInt(0, 0, res, res), true);
+            return true;
         }
 
         /// <summary>A server, or anything run with -nographics: GPU texture work would only log errors.</summary>

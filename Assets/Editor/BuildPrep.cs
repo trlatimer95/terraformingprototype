@@ -159,7 +159,7 @@ namespace Terraform.EditorTools
 
         static string[] MaterialNames
         {
-            get { return new[] { MaterialLibrary.Lit, MaterialLibrary.Unlit, MaterialLibrary.TerrainSurface, MaterialLibrary.Sky, MaterialLibrary.Water }; }
+            get { return new[] { MaterialLibrary.Lit, MaterialLibrary.Unlit, MaterialLibrary.TerrainSurface, MaterialLibrary.Sky, MaterialLibrary.Water, MaterialLibrary.GridLines }; }
         }
 
         static string MaterialPath(string name)
@@ -184,6 +184,7 @@ namespace Terraform.EditorTools
             created += Create(MaterialLibrary.TerrainSurface, MaterialLibrary.TerrainShaders) ? 1 : 0;
             created += Create(MaterialLibrary.Sky, MaterialLibrary.SkyShaders) ? 1 : 0;
             created += Create(MaterialLibrary.Water, MaterialLibrary.WaterShaders) ? 1 : 0;
+            created += Create(MaterialLibrary.GridLines, MaterialLibrary.GridLineShaders) ? 1 : 0;
 
             return created;
         }

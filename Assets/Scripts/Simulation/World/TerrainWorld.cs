@@ -39,6 +39,15 @@ namespace Terraform.Simulation
         public string Refusal;
         public float Volume;
 
+        /// <summary>
+        /// Height units the edit wrote: Moved counts every move, Net cancels rises against falls.
+        /// What a player is charged, and exact -- see ITerrainCommand.MovedUnits.
+        /// </summary>
+        public int MovedUnits;
+        public int NetUnits;
+
+        public float MovedMetres { get { return MovedUnits * HeightGrid.MetresPerUnit; } }
+
         /// <summary>Vertices that may have moved, inclusive. The whole grid for an undo.</summary>
         public int VertexMinX, VertexMinZ, VertexMaxX, VertexMaxZ;
     }
@@ -189,6 +198,88 @@ namespace Terraform.Simulation
             return Apply(command, cx - 2, cz - 2, cx + 2, cz + 2);
         }
 
+        /// <summary>
+        /// Raise or lower a square of vertices around (vx, vz) by one step each, the whole block
+        /// keeping its shape as it moves. Radius 0 is the single vertex the sculpt tool has always
+        /// moved; wider brushes shift more ground per click and cost proportionally more material.
+        /// </summary>
+        public SurfaceEdit SculptArea(int vx, int vz, int radius, int deltaUnits)
+        {
+            int r = Mathf.Max(0, radius);
+            int x0 = Mathf.Max(0, vx - r), z0 = Mathf.Max(0, vz - r);
+            int x1 = Mathf.Min(Grid.CellsX, vx + r), z1 = Mathf.Min(Grid.CellsZ, vz + r);
+
+            var command = new AdjustCellCommand(x0, z0, x1 - x0 + 1, z1 - z0 + 1, deltaUnits, MaxStepUnits);
+            return Apply(command, x0 - 2, z0 - 2, x1 + 1, z1 + 1);
+        }
+
+        /// <summary>
+        /// Move a block of cells one step closer to a level. Repeat to finish the pad: deep ground
+        /// takes more clicks than a shallow lip, and each click moves a countable amount.
+        /// stepUnits of 0 levels it outright.
+        /// </summary>
+        public SurfaceEdit LevelArea(int cx0, int cz0, int cellsW, int cellsH, ushort targetRaw, int stepUnits)
+        {
+            if (!ClampPad(ref cx0, ref cz0, ref cellsW, ref cellsH)) return new SurfaceEdit { Refusal = "that pad is off the edge of the world" };
+
+            var command = new LevelTowardCommand(cx0, cz0, cellsW + 1, cellsH + 1, targetRaw, stepUnits);
+            return Apply(command, cx0 - 2, cz0 - 2, cx0 + cellsW + 1, cz0 + cellsH + 1);
+        }
+
+        /// <summary>How much more work a pad needs: what is already level, and the material either way.</summary>
+        public struct LevelPlan
+        {
+            public int Cells;
+            public int Vertices;
+            public int AtLevel;
+            public int CutUnits;    // units of ground standing above the level
+            public int FillUnits;   // units of hollow below it
+
+            public float CutMetres { get { return CutUnits * HeightGrid.MetresPerUnit; } }
+            public float FillMetres { get { return FillUnits * HeightGrid.MetresPerUnit; } }
+            public bool Level { get { return CutUnits == 0 && FillUnits == 0; } }
+        }
+
+        /// <summary>
+        /// What LevelArea still has to do, without touching anything. The grid overlay and the
+        /// tool read this to tell a player whether the ground under them is actually flat -- the
+        /// question voxel digging cannot answer and this model can, exactly.
+        /// </summary>
+        public LevelPlan PlanLevel(int cx0, int cz0, int cellsW, int cellsH, ushort targetRaw)
+        {
+            var plan = new LevelPlan();
+            if (!ClampPad(ref cx0, ref cz0, ref cellsW, ref cellsH)) return plan;
+
+            plan.Cells = cellsW * cellsH;
+
+            for (int vz = cz0; vz <= cz0 + cellsH; vz++)
+            {
+                for (int vx = cx0; vx <= cx0 + cellsW; vx++)
+                {
+                    int difference = Grid.GetRaw(vx, vz) - targetRaw;
+                    plan.Vertices++;
+
+                    if (difference > 0) plan.CutUnits += difference;
+                    else if (difference < 0) plan.FillUnits += -difference;
+                    else plan.AtLevel++;
+                }
+            }
+
+            return plan;
+        }
+
+        /// <summary>Trim a pad to the grid. False when nothing of it is left.</summary>
+        bool ClampPad(ref int cx0, ref int cz0, ref int cellsW, ref int cellsH)
+        {
+            int x1 = Mathf.Min(Grid.CellsX, cx0 + Mathf.Max(1, cellsW));
+            int z1 = Mathf.Min(Grid.CellsZ, cz0 + Mathf.Max(1, cellsH));
+            cx0 = Mathf.Max(0, cx0);
+            cz0 = Mathf.Max(0, cz0);
+            cellsW = x1 - cx0;
+            cellsH = z1 - cz0;
+            return cellsW > 0 && cellsH > 0;
+        }
+
         SurfaceEdit Apply(VertexRectCommand command, int rx0, int rz0, int rx1, int rz1)
         {
             var edit = new SurfaceEdit();
@@ -217,6 +308,8 @@ namespace Terraform.Simulation
             // uses; recomputing it here would be a second opinion that could disagree.
             edit.Applied = true;
             edit.Volume = command.SignedVolume;
+            edit.MovedUnits = command.MovedUnits;
+            edit.NetUnits = command.NetUnits;
 
             // Cells rx..rx1 have corners rx..rx1+1: only those vertices can have moved.
             edit.VertexMinX = rx0;

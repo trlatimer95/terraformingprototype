@@ -106,6 +106,17 @@ namespace Terraform.View
         public bool Initialise(HeightGrid grid, float heightRange, Color surfaceColour,
                                int originVertexX, int originVertexZ, int cells)
         {
+            return Initialise(grid, heightRange, surfaceColour, originVertexX, originVertexZ, cells, false);
+        }
+
+        /// <summary>
+        /// With <paramref name="deferHeightSync"/>, the heights go in without rebuilding the terrain's
+        /// level of detail and collision; the caller must call <see cref="FlushHeights"/> afterwards.
+        /// A world of tiles pays that rebuild once at the end rather than once per tile.
+        /// </summary>
+        public bool Initialise(HeightGrid grid, float heightRange, Color surfaceColour,
+                               int originVertexX, int originVertexZ, int cells, bool deferHeightSync)
+        {
             _grid = grid;
             _heightRange = heightRange;
             _ox = originVertexX;
@@ -170,7 +181,7 @@ namespace Terraform.View
                 for (int x = 0; x < _holesRes; x++) _solid[z, x] = true;
 
             Valid = true;
-            Sync();
+            if (!deferHeightSync) Sync();
 
             Debug.Log(string.Format(
                 "[UnityTerrainView] ready\n" +
@@ -244,9 +255,28 @@ namespace Terraform.View
         /// <summary>Push the grid's heights into the terrain. Called after every edit.</summary>
         public void Sync()
         {
+            FillHeights(false);
+        }
+
+        void FillHeights(bool delayLod)
+        {
             if (!Valid) return;
 
             var sw = System.Diagnostics.Stopwatch.StartNew();
+            PrepareHeights();
+            UploadHeights(delayLod);
+            LastSyncMs = (float)sw.Elapsed.TotalMilliseconds;
+        }
+
+        /// <summary>
+        /// This tile's square of the grid, in the 0..1 form the terrain wants, into our own array.
+        ///
+        /// Touches nothing but plain arrays and arithmetic, so a world of tiles can prepare all of
+        /// them at once on several threads and upload them one after another afterwards.
+        /// </summary>
+        public void PrepareHeights()
+        {
+            if (!Valid) return;
 
             // Terrain stores normalised 0..1 heights scaled by size.y, so precision is
             // heightRange/65535 rather than a fixed step. Our own units survive the trip
@@ -261,10 +291,25 @@ namespace Terraform.View
                     _heights[vz, vx] = Mathf.Clamp01(_grid.GetMetres(_ox + vx, _oz + vz) * inv);
                 }
             }
+        }
 
-            _data.SetHeights(0, 0, _heights);
+        /// <summary>Hand what PrepareHeights worked out to the terrain. Main thread only.</summary>
+        public void UploadHeights(bool delayLod)
+        {
+            if (!Valid) return;
 
-            LastSyncMs = (float)sw.Elapsed.TotalMilliseconds;
+            if (delayLod) _data.SetHeightsDelayLOD(0, 0, _heights);
+            else _data.SetHeights(0, 0, _heights);
+        }
+
+        /// <summary>
+        /// Rebuild what SetHeightsDelayLOD left out: the drawn level of detail and the collision
+        /// under it. Paired with Initialise's deferHeightSync, for the one rebuild a world of tiles
+        /// needs rather than one per tile.
+        /// </summary>
+        public void FlushHeights()
+        {
+            if (Valid) _data.SyncHeightmap();
         }
 
         /// <summary>

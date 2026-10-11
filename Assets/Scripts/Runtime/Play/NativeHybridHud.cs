@@ -27,8 +27,6 @@ namespace Terraform.Play
         const float Pad = 12f;
 
         static readonly Color LabelPlain = new Color(1f, 1f, 0.94f, 0.95f);
-        static readonly Color LabelCeded = new Color(0.62f, 0.84f, 1f, 0.95f);
-        static readonly Color LabelTarget = new Color(0.55f, 1f, 0.6f, 1f);
 
         void Update()
         {
@@ -77,17 +75,36 @@ namespace Terraform.Play
 
             if (Scene.Tool.Doing == TerraformTool.Job.Terraform)
             {
-                GUILayout.Label(Scene.Tool.Tool == TerraformTool.SurfaceTool.Sculpt
-                    ? "Tool        <b>sculpt</b> - moves the one vertex you aim at   [1 sculpt  2 flatten]"
-                    : "Tool        <b>flatten</b> - levels the cell you aim at   [1 sculpt  2 flatten]", _panel);
+                bool levelling = Scene.Tool.Tool == TerraformTool.SurfaceTool.Level;
 
-                GUILayout.Label(string.Format("Step        <b>{0:0.##} m</b> per click       <b>LMB</b> raise  <b>RMB</b> lower",
-                    Scene.Tool.StepUnits * HeightGrid.MetresPerUnit), _panel);
+                GUILayout.Label(levelling
+                    ? "Tool        <b>level</b> - takes the pad a step toward one height   [1 sculpt  2 level]"
+                    : "Tool        <b>sculpt</b> - moves the brush by one step, keeping its shape   [1 sculpt  2 level]", _panel);
 
                 GUILayout.Label(string.Format(
-                    "Moved       <b>{0:0.000} m^3</b> last click   <b>{1:0.000} m^3</b> net   max step {2:0.#} m",
-                    Scene.Tool.LastVolume, Scene.Tool.CutFill,
-                    Scene.World.MaxStepUnits * HeightGrid.MetresPerUnit), _panel);
+                    levelling ? "Pad         <b>{0} x {0} m</b>   [wheel]       step <b>{1:0.##} m</b> per click       <b>LMB</b> level"
+                              : "Brush       <b>{0} x {0} m</b>   [wheel]       step <b>{1:0.##} m</b> per click       <b>LMB</b> raise  <b>RMB</b> lower",
+                    Scene.Tool.BrushCells, Scene.Tool.StepUnits * HeightGrid.MetresPerUnit), _panel);
+
+                if (levelling)
+                {
+                    TerrainWorld.LevelPlan plan = Scene.Tool.Plan;
+
+                    GUILayout.Label(string.Format("Level       <b>{0:0.00} m</b>   {1}   [F {2}]",
+                        Scene.Tool.LevelMetres,
+                        Scene.Tool.LevelLocked ? "<b>locked</b> - every pad aims here" : "follows your aim",
+                        Scene.Tool.LevelLocked ? "release" : "lock"), _panel);
+
+                    GUILayout.Label(plan.Level
+                        ? string.Format("Flat        <b>all {0} corners</b> of this pad are level", plan.Vertices)
+                        : string.Format("Flat        <b>{0} of {1}</b> corners level   cut <b>{2:0.00} m</b>   fill <b>{3:0.00} m</b> to go",
+                                        plan.AtLevel, plan.Vertices, plan.CutMetres, plan.FillMetres), _panel);
+                }
+
+                GUILayout.Label(string.Format(
+                    "Moved       <b>{0:0.00} m</b> of height last click ({1} steps)   <b>{2:0.000} m^3</b> net   max step {3:0.#} m",
+                    Scene.Tool.LastMovedUnits * HeightGrid.MetresPerUnit, Scene.Tool.LastMovedUnits,
+                    Scene.Tool.CutFill, Scene.World.MaxStepUnits * HeightGrid.MetresPerUnit), _panel);
 
                 GUILayout.Label(string.Format(
                     "Aiming at   vertex <b>{0}, {1}</b> at <b>{2:0.###} m</b>   max slope {3:0.#} : 1",
@@ -206,7 +223,7 @@ namespace Terraform.Play
             }
 
             string keys = Scene.Tool.Doing == TerraformTool.Job.Terraform
-                ? "<b>LMB</b> raise   <b>RMB</b> lower   <b>1</b> sculpt   <b>2</b> flatten   " +
+                ? "<b>LMB</b> raise   <b>RMB</b> lower   <b>1</b> sculpt   <b>2</b> level   <b>wheel</b> size   <b>F</b> lock level   " +
                   "<b>Z</b> undo   <b>Tab</b> heights   <b>G</b> grid   <b>M</b> mine"
                 : "<b>LMB</b> dig   <b>T</b> selective   <b>-/=</b> bite   <b>C</b> column   " +
                   "<b>V</b> rock   <b>K</b> footprint   <b>O</b> ore   <b>M</b> terraform";
@@ -238,12 +255,12 @@ namespace Terraform.Play
 
             if (_label == null) _label = HudLabels.MakeStyle();
 
-            Vector3 eye = cam.transform.position;
+            // Around the crosshair, not the feet: the numbers belong to the spot being worked on,
+            // and a tight radius keeps them readable instead of papering the hillside.
+            if (!Scene.Tool.HasTarget) return;
 
-            // On the vertices, because the vertices are what move. Labelling cell centres
-            // would be reporting a number nothing can be aimed at.
-            int px, pz;
-            g.WorldToNearestVertex(eye, out px, out pz);
+            Vector3 eye = g.VertexWorld(Scene.Tool.TargetVx, Scene.Tool.TargetVz);
+            int px = Scene.Tool.TargetVx, pz = Scene.Tool.TargetVz;
 
             int range = Mathf.CeilToInt(Scene.LabelRange / g.CellSize);
             float rangeSq = Scene.LabelRange * Scene.LabelRange;
@@ -257,24 +274,43 @@ namespace Terraform.Play
                     if (!g.InBounds(vx, vz)) continue;
 
                     Vector3 world = g.VertexWorld(vx, vz);
-                    if ((world - eye).sqrMagnitude > rangeSq) continue;
+                    float dx = world.x - eye.x, dz = world.z - eye.z;
+                    if (dx * dx + dz * dz > rangeSq) continue;
 
                     Vector3 screen = cam.WorldToScreenPoint(world);
                     if (screen.z <= 0.5f) continue;
 
-                    bool target = Scene.Tool.HasTarget && vx == Scene.Tool.TargetVx && vz == Scene.Tool.TargetVz;
+                    // The same ramp the grid is shaded with, so a number and the line under it
+                    // never disagree about whether that point is level.
+                    Color tint = Scene.Markers != null
+                        ? Scene.Markers.ColourFor((g.GetRaw(vx, vz) - Scene.Tool.FocusRaw) * HeightGrid.MetresPerUnit, 1f)
+                        : LabelPlain;
 
-                    Color tint = target ? LabelTarget
-                               : Scene.World.InteractionCeded(Mathf.Min(vx, g.CellsX - 1),
-                                                        Mathf.Min(vz, g.CellsZ - 1)) ? LabelCeded
-                               : LabelPlain;
+                    var where = new Rect(screen.x - 26f, Screen.height - screen.y - 9f, 52f, 18f);
 
-                    HudLabels.Draw(new Rect(screen.x - 26f, Screen.height - screen.y - 9f, 52f, 18f),
-                                   g.GetMetres(vx, vz).ToString("0.#"), tint, _label);
+                    // Not through the panel: a number sitting on top of the readout makes both
+                    // unreadable, and the panel is the thing being read.
+                    if (Scene.ShowPanel && where.Overlaps(new Rect(10f, 10f, PanelWidth, PanelHeight))) continue;
+
+                    HudLabels.Draw(where, VertexLabel(g, vx, vz), tint, _label);
                 }
             }
 
             GUI.color = previous;
+        }
+
+        /// <summary>
+        /// How far this point stands from the spot in focus, in centimetres: the question a player
+        /// is actually asking of the ground, and one that reads at a glance where comparing two
+        /// absolute heights does not. A point level with the focus says "0".
+        /// </summary>
+        string VertexLabel(HeightGrid g, int vx, int vz)
+        {
+            int units = g.GetRaw(vx, vz) - Scene.Tool.FocusRaw;
+            if (units == 0) return "0";
+
+            int centimetres = Mathf.RoundToInt(units * HeightGrid.MetresPerUnit * 100f);
+            return centimetres > 0 ? "+" + centimetres : centimetres.ToString();
         }
 
         void OnDestroy()

@@ -88,13 +88,16 @@ namespace Terraform.Play
         /// <summary>0 leaves a sharp point where you clicked.</summary>
         public float Rounding;
 
-        public float LabelRange = 14f;
+        public float LabelRange = 3.5f;
+
+        /// <summary>How far around the crosshair the shaded grid is drawn, in metres.</summary>
+        [System.NonSerialized] public float GridRange = 7f;
 
         /// <summary>How far the camera sees, in metres. Trees stop at half of it; terrain past the base map distance is drawn from a cheaper texture.</summary>
         [System.NonSerialized] public float ViewDistance = 6000f;
 
-        /// <summary>How far grass is drawn. Unity caps it at 250 m.</summary>
-        [System.NonSerialized] public float GrassDistance = 150f;
+        /// <summary>How far grass is drawn, or 0 for no grass at all. Unity caps it at 250 m.</summary>
+        [System.NonSerialized] public float GrassDistance = 0f;
 
         /// <summary>Sea level override in world metres; -seaLevel N on the command line, -seaLevel none for no sea. NaN uses the baked world's.</summary>
         [System.NonSerialized] public float SeaLevelOverride = float.NaN;
@@ -148,8 +151,14 @@ namespace Terraform.Play
         PauseMenu _menu;
         VertexMarkers _markers;
 
+        /// <summary>The shaded grid, which the readout borrows its colours from.</summary>
+        public VertexMarkers Markers { get { return _markers; } }
+
+        System.Diagnostics.Stopwatch _buildWatch;
+
         void Awake()
         {
+            _buildWatch = System.Diagnostics.Stopwatch.StartNew();
             ReadCommandLine();
 
             SpanMeshBuilder.Surface = null;
@@ -157,7 +166,10 @@ namespace Terraform.Play
 
             EnsureLight();
             BuildMaterials();
+            long materialsMs = _buildWatch.ElapsedMilliseconds;
+
             BuildSurface();
+            long surfaceMs = _buildWatch.ElapsedMilliseconds;
 
             if (TerrainView == null || !TerrainView.Valid)
             {
@@ -171,6 +183,7 @@ namespace Terraform.Play
             Tool.Reach = Reach;
 
             BuildUnderground();
+            long undergroundMs = _buildWatch.ElapsedMilliseconds;
 
             _sky = gameObject.AddComponent<SkyController>();
             _sky.Initialise(_sun, Cam);
@@ -178,9 +191,11 @@ namespace Terraform.Play
             var markerGo = new GameObject("VertexMarkers");
             markerGo.transform.SetParent(transform, false);
             _markers = markerGo.AddComponent<VertexMarkers>();
-            _markers.Range = LabelRange;
+            _markers.Range = GridRange;
             // Muted: the grid is there to be read past, not looked at.
-            _markers.Initialise(_grid, Rig.Head, Unlit(new Color(0.62f, 0.66f, 0.70f, 1f)), Unlit(new Color(0.40f, 0.85f, 0.50f, 1f)));
+            // One material carrying vertex colours: the grid shades itself by how far each point
+            // stands from the height in focus, so a glance says what is level and what is not.
+            _markers.Initialise(_grid, MaterialLibrary.Build("grid", MaterialLibrary.GridLines, MaterialLibrary.GridLineShaders));
 
             gameObject.AddComponent<NativeHybridHud>().Scene = this;
             _menu = gameObject.AddComponent<PauseMenu>();
@@ -189,6 +204,24 @@ namespace Terraform.Play
 
             Cursor.lockState = CursorLockMode.Locked;
             Cursor.visible = false;
+
+            // What a player actually waits through. This scene's own share is the one we can tune;
+            // the rest is Unity itself -- engine start, the scene, shaders, assets. In the editor the
+            // clock runs from when the editor opened, so only a build can report the whole wait.
+            if (Application.isEditor)
+            {
+                Debug.LogFormat("[NativeHybrid] ready to play, {0:0.00} s of it this scene's own work", _buildWatch.Elapsed.TotalSeconds);
+            }
+            else
+            {
+                Debug.LogFormat("[NativeHybrid] ready to play {0:0.00} s after launch; this scene took {1:0.00} s of that, Unity the other {2:0.00} s",
+                                Time.realtimeSinceStartup, _buildWatch.Elapsed.TotalSeconds,
+                                Time.realtimeSinceStartup - _buildWatch.Elapsed.TotalSeconds);
+            }
+
+            Debug.LogFormat("[NativeHybrid] startup: materials {0} ms, surface {1} ms, underground {2} ms, the rest {3} ms",
+                            materialsMs, surfaceMs - materialsMs, undergroundMs - surfaceMs,
+                            _buildWatch.ElapsedMilliseconds - undergroundMs);
         }
 
         void ReadCommandLine()
@@ -286,9 +319,12 @@ namespace Terraform.Play
                         int planted = WorldTrees.Plant(TerrainView, _grid, _bake, ViewDistance * 0.5f);
                         Debug.LogFormat("[NativeHybrid] {0} trees planted in {1} ms", planted, trees.ElapsedMilliseconds);
 
-                        var grass = System.Diagnostics.Stopwatch.StartNew();
-                        long density = WorldDetails.Plant(TerrainView, _bake, GrassDistance);
-                        Debug.LogFormat("[NativeHybrid] grass laid in {0} ms (total density {1}, drawn to {2} m)", grass.ElapsedMilliseconds, density, GrassDistance);
+                        if (GrassDistance > 0f)
+                        {
+                            var grass = System.Diagnostics.Stopwatch.StartNew();
+                            long density = WorldDetails.Plant(TerrainView, _bake, GrassDistance);
+                            Debug.LogFormat("[NativeHybrid] grass laid in {0} ms (total density {1}, drawn to {2} m)", grass.ElapsedMilliseconds, density, GrassDistance);
+                        }
                     }
                 }
                 else
@@ -399,10 +435,19 @@ namespace Terraform.Play
 
             // Sited either way: the viewpoints need somewhere to stand, and the fallback ore body
             // is placed relative to it.
+            var watch = System.Diagnostics.Stopwatch.StartNew();
             DemoMine.Site site = DemoMine.ChooseSite(World);
+            long siteMs = watch.ElapsedMilliseconds;
+
             DemoMine.PlaceOreBody(World, site);
+            long bodyMs = watch.ElapsedMilliseconds;
+
             World.BuildOreField();
+            long fieldMs = watch.ElapsedMilliseconds;
+
             World.FindDeposits();
+            Debug.LogFormat("[NativeHybrid] underground: site {0} ms, ore body {1} ms, ore field {2} ms, finding deposits {3} ms",
+                            siteMs, bodyMs - siteMs, fieldMs - bodyMs, watch.ElapsedMilliseconds - fieldMs);
 
             if (CarveTestMine)
             {
@@ -524,7 +569,27 @@ namespace Terraform.Play
             if (_markers != null)
             {
                 _markers.Show = ShowMarkers && Tool.Doing == TerraformTool.Job.Terraform;
-                if (Tool.HasTarget) _markers.SetTarget(Tool.TargetVx, Tool.TargetVz);
+
+                if (Tool.HasTarget)
+                {
+                    // Everything is measured from the spot in focus: the level a pad is working
+                    // toward when one is locked, otherwise the ground under the crosshair.
+                    _markers.SetFocus(Tool.TargetVx, Tool.TargetVz, Tool.FocusRaw);
+
+                    // The highlight is whatever this click would write: the brush's square of
+                    // vertices, or the pad's corners.
+                    if (Tool.Tool == TerraformTool.SurfaceTool.Level)
+                    {
+                        int cx0, cz0, cells;
+                        Tool.LevelPad(out cx0, out cz0, out cells);
+                        _markers.SetFootprint(cx0, cz0, cells + 1, cells + 1);
+                    }
+                    else
+                    {
+                        int radius = Tool.BrushRadius;
+                        _markers.SetFootprint(Tool.TargetVx - radius, Tool.TargetVz - radius, radius * 2 + 1, radius * 2 + 1);
+                    }
+                }
             }
 
             if (InputCompat.SkyPressed && _sky != null) _sky.Next();

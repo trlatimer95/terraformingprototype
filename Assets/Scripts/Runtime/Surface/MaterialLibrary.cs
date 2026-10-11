@@ -30,6 +30,7 @@ namespace Terraform.View
         public const string TerrainSurface = "Terrain";
         public const string Sky = "Sky";
         public const string Water = "Water";
+        public const string GridLines = "GridLines";
 
         /// <summary>
         /// A fresh material for the given role. Prefers the Resources asset, falls back to
@@ -80,6 +81,13 @@ namespace Terraform.View
         public static string[] UnlitShaders
         {
             get { return new[] { "Universal Render Pipeline/Unlit", "Unlit/Color", "Sprites/Default" }; }
+        }
+
+        // Vertex colours, which is what makes the grid a gradient rather than a few fixed
+        // colours: one mesh carries every point's difference from the level as its own colour.
+        public static string[] GridLineShaders
+        {
+            get { return new[] { "Sprites/Default", "Universal Render Pipeline/Unlit", "Unlit/Color" }; }
         }
 
         public static string[] TerrainShaders

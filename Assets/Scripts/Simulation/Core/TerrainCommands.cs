@@ -22,6 +22,18 @@ namespace Terraform.Core
         /// <summary>Displaced volume in cubic metres. Positive = fill, negative = cut.</summary>
         float SignedVolume { get; }
 
+        /// <summary>
+        /// Height units actually written, summed over every vertex: Moved counts each move
+        /// whichever way it went, Net cancels a rise against a fall.
+        ///
+        /// These are the figures a player is charged by, because they are exact: a click moves
+        /// whole steps of whole vertices, so the amount of material is a count, not a measurement
+        /// of the mesh. SignedVolume is the physical truth about the ground; these two are the
+        /// ledger, and the tools quote them.
+        /// </summary>
+        int MovedUnits { get; }
+        int NetUnits { get; }
+
         string Describe();
     }
 
@@ -44,6 +56,8 @@ namespace Terraform.Core
 
         ushort[] _old;
         float _volume;
+        int _movedUnits;
+        int _netUnits;
         bool _applied;
 
         protected VertexRectCommand(int vx0, int vz0, int w, int h)
@@ -55,6 +69,8 @@ namespace Terraform.Core
         }
 
         public float SignedVolume { get { return _volume; } }
+        public int MovedUnits { get { return _movedUnits; } }
+        public int NetUnits { get { return _netUnits; } }
 
         public virtual bool Validate(HeightGrid grid)
         {
@@ -97,6 +113,9 @@ namespace Terraform.Core
                     if (target < 0) target = 0;
                     if (target > HeightGrid.MaxRaw) target = HeightGrid.MaxRaw;
                     if (target == old) continue;
+
+                    _movedUnits += Mathf.Abs(target - old);
+                    _netUnits += target - old;
 
                     grid.SetRaw(vx, vz, (ushort)target);
                 }
@@ -409,6 +428,59 @@ namespace Terraform.Core
         {
             return string.Format("flatten {0}x{1} cells to {2:0.###} m",
                 W - 1, H - 1, HeightGrid.ToMetres(TargetRaw));
+        }
+    }
+
+    /// <summary>
+    /// Move every vertex in a rect one step closer to a level, stopping at it.
+    ///
+    /// Flatten in one click teleports the ground to its answer, which reads as a cheat and
+    /// charges a player nothing for the depth of the cut. This moves each vertex by at most
+    /// StepUnits, so a pad arrives over as many clicks as there is material to shift -- deep
+    /// ground takes longer than a shallow lip, and every click moves a known, countable amount.
+    /// Repeating it always converges, because a vertex never passes the level it is aiming at.
+    ///
+    /// Like FlattenAreaCommand, and unlike the sculpt tools, this does not enforce the repose
+    /// limit: a pad cut into a hillside has a wall at its edge by definition, and that wall is
+    /// the point. StepUnits of 0 levels in one click, which is the old flatten.
+    /// </summary>
+    public sealed class LevelTowardCommand : VertexRectCommand
+    {
+        public readonly ushort TargetRaw;
+        public readonly int StepUnits;
+
+        public LevelTowardCommand(int vx0, int vz0, int w, int h, ushort targetRaw, int stepUnits)
+            : base(vx0, vz0, w, h)
+        {
+            TargetRaw = targetRaw;
+            StepUnits = stepUnits;
+        }
+
+        /// <summary>
+        /// Depends only on this vertex's own height, so the result is the same whatever order
+        /// the rect is written in -- which is what lets a server re-derive it.
+        /// </summary>
+        public int TargetFor(HeightGrid grid, int vx, int vz)
+        {
+            int current = grid.GetRaw(vx, vz);
+            int delta = TargetRaw - current;
+            if (StepUnits > 0) delta = Mathf.Clamp(delta, -StepUnits, StepUnits);
+            return current + delta;
+        }
+
+        protected override bool TryTarget(HeightGrid grid, int vx, int vz, out int targetRaw)
+        {
+            targetRaw = TargetFor(grid, vx, vz);
+            return true;
+        }
+
+        public override string Describe()
+        {
+            if (StepUnits <= 0)
+                return string.Format("level {0}x{1} cells to {2:0.###} m", W - 1, H - 1, HeightGrid.ToMetres(TargetRaw));
+
+            return string.Format("level {0}x{1} cells toward {2:0.###} m, up to {3:0.###} m a click",
+                W - 1, H - 1, HeightGrid.ToMetres(TargetRaw), StepUnits * HeightGrid.MetresPerUnit);
         }
     }
 

@@ -19,7 +19,15 @@ namespace Terraform.Simulation
             public bool Found;
         }
 
-        /// <summary>The flat-ish shelf with the steepest monotonic rise east of it.</summary>
+        /// <summary>
+        /// The flat-ish shelf with the steepest monotonic rise east of it.
+        ///
+        /// Every column in the world is a candidate, which at four kilometres is sixteen million of
+        /// them -- five seconds of a player's launch, most of the wait before they can move. Each row
+        /// is searched on its own across the machine's cores instead, and the winners compared
+        /// afterwards in row order, so the site is the same one the single-threaded search chose:
+        /// a server and a client have to agree about where the demo mine is.
+        /// </summary>
         public static Site ChooseSite(TerrainWorld world)
         {
             HeightGrid grid = world.Grid;
@@ -28,11 +36,16 @@ namespace Terraform.Simulation
             int run = Mathf.Max(1, Mathf.RoundToInt(8f / cell));
             int width = Mathf.Max(1, Mathf.RoundToInt(2f / cell));
 
-            float best = 0f;
-            int bestCx = -1, bestCz = -1;
+            // One entry per row: the best rise found in it and where, or -1 for no candidate.
+            var rowRise = new float[grid.CellsZ];
+            var rowCx = new int[grid.CellsZ];
+            for (int i = 0; i < rowCx.Length; i++) rowCx[i] = -1;
 
-            for (int cz = width; cz < grid.CellsZ - width; cz++)
+            System.Threading.Tasks.Parallel.For(width, grid.CellsZ - width, cz =>
             {
+                float bestInRow = 0f;
+                int bestAt = -1;
+
                 for (int cx = width; cx < grid.CellsX - run - 1; cx++)
                 {
                     float baseHeight = grid.GetMetres(cx, cz);
@@ -54,8 +67,25 @@ namespace Terraform.Simulation
                     }
 
                     if (!climbs || rise < 4f) continue;
-                    if (rise > best) { best = rise; bestCx = cx; bestCz = cz; }
+                    if (rise > bestInRow) { bestInRow = rise; bestAt = cx; }
                 }
+
+                rowRise[cz] = bestInRow;
+                rowCx[cz] = bestAt;
+            });
+
+            // Strictly greater, walking the rows in order: the earliest row holding the highest rise
+            // wins, which is the one the sequential search kept.
+            float best = 0f;
+            int bestCx = -1, bestCz = -1;
+
+            for (int cz = width; cz < grid.CellsZ - width; cz++)
+            {
+                if (rowCx[cz] < 0 || rowRise[cz] <= best) continue;
+
+                best = rowRise[cz];
+                bestCx = rowCx[cz];
+                bestCz = cz;
             }
 
             var site = new Site();

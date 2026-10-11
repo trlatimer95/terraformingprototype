@@ -15,10 +15,17 @@ namespace Terraform.Play
     public sealed class TerraformTool : MonoBehaviour
     {
         public enum Job { Terraform, Mine }
-        public enum SurfaceTool { Sculpt, Flatten }
+        public enum SurfaceTool { Sculpt, Level }
 
         public static readonly float[] BiteSizes = { 1f, 0.5f, 0.25f };
         public static readonly int[] StepChoices = { 1, 2, 5, 10, 20 };
+
+        /// <summary>
+        /// How wide the surface tools work, in cells. Sculpt moves that square of vertices by one
+        /// step each; level takes a pad of that many cells. One is the single vertex the sculpt tool
+        /// has always moved, so the old behaviour is still the first notch.
+        /// </summary>
+        public static readonly int[] BrushSizes = { 1, 3, 5, 7, 9, 11 };
 
         public float Reach = 5f;
 
@@ -27,6 +34,7 @@ namespace Terraform.Play
 
         [System.NonSerialized] public int BiteSizeIndex = 0;
         [System.NonSerialized] public int StepIndex = 1;
+        [System.NonSerialized] public int BrushIndex = 0;
 
         /// <summary>Take only the material aimed at, rather than everything in the bite.</summary>
         [System.NonSerialized] public bool Selective;
@@ -39,12 +47,44 @@ namespace Terraform.Play
 
         public float BiteSize { get { return BiteSizes[Mathf.Clamp(BiteSizeIndex, 0, BiteSizes.Length - 1)]; } }
         public int StepUnits { get { return StepChoices[Mathf.Clamp(StepIndex, 0, StepChoices.Length - 1)]; } }
+        public int BrushCells { get { return BrushSizes[Mathf.Clamp(BrushIndex, 0, BrushSizes.Length - 1)]; } }
+
+        /// <summary>Vertices either side of the one aimed at, for the sculpt brush.</summary>
+        public int BrushRadius { get { return (BrushCells - 1) / 2; } }
 
         // ---- readouts ----
         public string Note { get; private set; }
         public float LastVolume { get; private set; }
         public float CutFill { get; private set; }
         public float SurfaceMs { get; private set; }
+
+        /// <summary>What the last click actually moved, in height units. The exact figure a player is charged.</summary>
+        public int LastMovedUnits { get; private set; }
+        public int LastNetUnits { get; private set; }
+
+        /// <summary>The level the pad is working toward, and whether it was locked rather than aimed at.</summary>
+        public bool LevelLocked { get; private set; }
+        public ushort LevelRaw { get; private set; }
+        public float LevelMetres { get { return HeightGrid.ToMetres(LevelRaw); } }
+
+        /// <summary>
+        /// The height the grid and the numbers are measured against: a locked level if there is one,
+        /// otherwise the ground under the crosshair. Differences from the spot in focus are what a
+        /// player is actually judging, whichever tool is in hand.
+        /// </summary>
+        public ushort FocusRaw
+        {
+            get
+            {
+                if (LevelLocked) return LevelRaw;
+                return _world != null && HasTarget ? _world.Grid.GetRaw(TargetVx, TargetVz) : (ushort)0;
+            }
+        }
+
+        public float FocusMetres { get { return HeightGrid.ToMetres(FocusRaw); } }
+
+        /// <summary>How much of the pad under the crosshair is already level. Refreshed by Aim.</summary>
+        public TerrainWorld.LevelPlan Plan { get; private set; }
 
         public bool HasTarget { get; private set; }
         public int TargetCx { get; private set; }
@@ -79,9 +119,19 @@ namespace Terraform.Play
             if (InputCompat.ToggleModelPressed) Doing = Doing == Job.Terraform ? Job.Mine : Job.Terraform;
             if (InputCompat.ToggleSurfacePressed) Selective = !Selective;
             if (InputCompat.Tool1Pressed) Tool = SurfaceTool.Sculpt;
-            if (InputCompat.Tool2Pressed) Tool = SurfaceTool.Flatten;
-            if (InputCompat.BrushUpPressed) BiteSizeIndex = Mathf.Min(BiteSizeIndex + 1, BiteSizes.Length - 1);
-            if (InputCompat.BrushDownPressed) BiteSizeIndex = Mathf.Max(BiteSizeIndex - 1, 0);
+            if (InputCompat.Tool2Pressed) Tool = SurfaceTool.Level;
+            if (InputCompat.LevelLockPressed) ToggleLevelLock();
+
+            // One size control, meaning whatever the current job works in: how wide the surface
+            // tools reach, or how big a bite the pick takes.
+            int sizeStep = (InputCompat.BrushUpPressed ? 1 : 0) - (InputCompat.BrushDownPressed ? 1 : 0)
+                         + (int)Mathf.Sign(InputCompat.Scroll) * (Mathf.Abs(InputCompat.Scroll) > 0.01f ? 1 : 0);
+
+            if (sizeStep != 0)
+            {
+                if (Doing == Job.Terraform) BrushIndex = Mathf.Clamp(BrushIndex + sizeStep, 0, BrushSizes.Length - 1);
+                else BiteSizeIndex = Mathf.Clamp(BiteSizeIndex + sizeStep, 0, BiteSizes.Length - 1);
+            }
             if (InputCompat.SquarePressed) SquareToCells = !SquareToCells;
 
             if (InputCompat.UndoPressed) ApplySurfaceEdit(_world.Undo());
@@ -97,6 +147,12 @@ namespace Terraform.Play
         }
 
         // ---- scripted actions ---------------------------------------------------------------
+
+        /// <summary>Look from a given eye without clicking, so a scripted run can frame a shot.</summary>
+        public void ScriptedAim(Vector3 eye, Vector3 forward)
+        {
+            AimFrom(eye, forward);
+        }
 
         /// <summary>Terraform as a click would, aimed from a given eye. Returns the note the HUD would show.</summary>
         public string ScriptedTerraform(Vector3 eye, Vector3 forward, int direction)
@@ -143,6 +199,18 @@ namespace Terraform.Play
             TargetCz = cz;
             TargetVx = vx;
             TargetVz = vz;
+
+            // What the pad under the crosshair still needs, for the readout and the grid overlay.
+            // Unlocked the level follows the aim, so this answers "is the ground I am looking at
+            // flat?" rather than "has it reached some other height?".
+            if (Tool == SurfaceTool.Level)
+            {
+                if (!LevelLocked) LevelRaw = _world.Grid.GetRaw(vx, vz);
+
+                int cx0, cz0, cells;
+                LevelPad(out cx0, out cz0, out cells);
+                Plan = _world.PlanLevel(cx0, cz0, cells, cells, LevelRaw);
+            }
         }
 
         /// <summary>
@@ -176,17 +244,52 @@ namespace Terraform.Play
         // ---- edits ------------------------------------------------------------------------------
 
         /// <summary>
-        /// Sculpt moves the one vertex aimed at, by the step. Flatten levels the cell aimed at: the
-        /// only operation that works on an area, because levelling is inherently about one.
+        /// Lock the level the pad works toward, or let go of it. Locked, every pad aims at the same
+        /// height however the ground under the crosshair rises and falls, which is how a player
+        /// levels a site larger than one pad without it stepping down the slope.
+        /// </summary>
+        public void ToggleLevelLock()
+        {
+            if (LevelLocked) { LevelLocked = false; return; }
+            if (!HasTarget) { Note = "aim at the ground to lock a level"; return; }
+
+            LevelRaw = _world.Grid.GetRaw(TargetVx, TargetVz);
+            LevelLocked = true;
+            Note = string.Format("level locked at {0:0.00} m", LevelMetres);
+        }
+
+        /// <summary>The pad the level tool would work on: the brush, squared onto the cell aimed at.</summary>
+        public void LevelPad(out int cx0, out int cz0, out int cells)
+        {
+            cells = BrushCells;
+            cx0 = TargetCx - (cells - 1) / 2;
+            cz0 = TargetCz - (cells - 1) / 2;
+        }
+
+        /// <summary>
+        /// Sculpt moves the brush's square of vertices by one step each, keeping its shape. Level
+        /// takes the pad one step closer to its level, so a deep cut costs more clicks than a lip
+        /// and every click moves a countable amount.
         /// </summary>
         void Terraform(int direction)
         {
             Note = null;
             if (!HasTarget) { Note = "nothing within reach"; return; }
 
-            SurfaceEdit edit = Tool == SurfaceTool.Sculpt
-                ? _world.Sculpt(TargetVx, TargetVz, direction * StepUnits)
-                : _world.Flatten(TargetCx, TargetCz);
+            SurfaceEdit edit;
+            if (Tool == SurfaceTool.Sculpt)
+            {
+                edit = _world.SculptArea(TargetVx, TargetVz, BrushRadius, direction * StepUnits);
+            }
+            else
+            {
+                int cx0, cz0, cells;
+                LevelPad(out cx0, out cz0, out cells);
+
+                // Unlocked, the pad levels to the ground under the crosshair, as flatten always has.
+                ushort target = LevelLocked ? LevelRaw : _world.Grid.GetRaw(TargetVx, TargetVz);
+                edit = _world.LevelArea(cx0, cz0, cells, cells, target, StepUnits);
+            }
 
             if (!edit.Applied)
             {
@@ -195,7 +298,12 @@ namespace Terraform.Play
             }
 
             LastVolume = edit.Volume;
+            LastMovedUnits = edit.MovedUnits;
+            LastNetUnits = edit.NetUnits;
             CutFill += edit.Volume;
+
+            if (edit.MovedUnits == 0) Note = "already level here";
+
             ApplySurfaceEdit(edit);
         }
 
