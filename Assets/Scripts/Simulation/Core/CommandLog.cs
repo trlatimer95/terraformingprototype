@@ -20,6 +20,9 @@ namespace Terraform.Core
 
         public string LastDescription { get; private set; }
 
+        /// <summary>The command the last Undo took back, or null.</summary>
+        public ITerrainCommand LastUndone { get { return _undone.Count > 0 ? _undone[_undone.Count - 1] : null; } }
+
         public bool Execute(ITerrainCommand cmd, HeightGrid grid)
         {
             if (!cmd.Validate(grid)) return false;

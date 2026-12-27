@@ -108,12 +108,12 @@ namespace Terraform.Play
             float collisionBefore = TopHeight(vertex);
 
             // Looking down at the vertex from a standing eye a couple of metres away.
-            Vector3 eye = new Vector3(vertex.x - 1.5f, before + 1.6f, vertex.z);
+            Vector3 eye = new Vector3(vertex.x - 1.5f, Drawn(vx, vz) + 1.6f, vertex.z);
 
             string note = null;
             for (int i = 0; i < 5; i++)
             {
-                Vector3 target = new Vector3(vertex.x, grid.GetMetres(vx, vz), vertex.z);
+                Vector3 target = new Vector3(vertex.x, Drawn(vx, vz), vertex.z);
                 note = _scene.ScriptedTerraform(eye, (target - eye).normalized, +1);
             }
 
@@ -127,8 +127,9 @@ namespace Terraform.Play
                 vx, vz, before, after, collisionBefore, collisionAfter, note ?? "ok");
 
             Check("the raise changed the data", after - before > 0.2f, "");
-            Check("terrain collision follows a raised vertex", Mathf.Abs(collisionAfter - after) < 0.03f,
-                  string.Format("collision {0:0.000} m, data {1:0.000} m", collisionAfter, after));
+            float drawn = Drawn(vx, vz);
+            Check("terrain collision follows a raised vertex", Mathf.Abs(collisionAfter - drawn) < 0.03f && collisionAfter > collisionBefore + 0.1f,
+                  string.Format("collision {0:0.000} m, drawn ground {1:0.000} m", collisionAfter, drawn));
         }
 
         // ---- dig -----------------------------------------------------------------
@@ -136,7 +137,7 @@ namespace Terraform.Play
         IEnumerator DigPitAndTunnel(HeightGrid grid, float cell, int cx, int cz)
         {
             Vector3 centre = new Vector3(grid.Origin.x + (cx + 0.5f) * cell, 0f, grid.Origin.z + (cz + 0.5f) * cell);
-            float surface = VertexSurface.MetresAtWorld(grid, centre.x, centre.z);
+            float surface = _scene.World.GroundMetresAt(centre.x, centre.z);
 
             Say("pit at cell ({0}, {1}), surface {2:0.00} m; before digging: {3}", cx, cz, surface, Describe(centre));
 
@@ -185,7 +186,7 @@ namespace Terraform.Play
             yield return null;
 
             Vector3 above = new Vector3(centre.x + 2f * cell, 0f, centre.z);
-            float surfaceAbove = VertexSurface.MetresAtWorld(grid, above.x, above.z);
+            float surfaceAbove = _scene.World.GroundMetresAt(above.x, above.z);
             List<RaycastHit> column = HitsDown(above);
             Say("two columns along the tunnel, surface {0:0.00} m: {1}", surfaceAbove, Describe(above));
 
@@ -252,7 +253,7 @@ namespace Terraform.Play
             for (int cx = seam - 1; cx <= seam + 1; cx++)
             {
                 Vector3 at = CellCentre(grid, cell, cx, pitZ);
-                float surface = VertexSurface.MetresAtWorld(grid, at.x, at.z);
+                float surface = _scene.World.GroundMetresAt(at.x, at.z);
                 List<RaycastHit> hits = HitsDown(at);
                 Say("  tunnel column {0} ({1}), surface {2:0.00} m: {3}", cx, view.TileAt(at.x, at.z).name, surface, Describe(at));
 
@@ -276,11 +277,12 @@ namespace Terraform.Play
             yield return DigDown(grid, cell, seam - 1, seam, 2, f => { });
 
             int holed = 0, holedInData = 0;
+            int per = _scene.World.Hybrid.Ground.SamplesPerCell;
             foreach (Vector2Int c in new[] { new Vector2Int(seam - 1, seam - 1), new Vector2Int(seam, seam - 1),
                                               new Vector2Int(seam - 1, seam), new Vector2Int(seam, seam) })
             {
                 Vector3 at = CellCentre(grid, cell, c.x, c.y);
-                float surface = VertexSurface.MetresAtWorld(grid, at.x, at.z);
+                float surface = _scene.World.GroundMetresAt(at.x, at.z);
                 List<RaycastHit> hits = HitsDown(at);
 
                 bool terrainOver = false;
@@ -289,13 +291,13 @@ namespace Terraform.Play
                 if (!terrainOver && hits.Count > 0 && hits[0].collider is MeshCollider) holed++;
 
                 UnityTerrainView tile = view.TileAt(at.x, at.z);
-                if (tile.Terrain.terrainData.IsHole(c.x - tile.OriginVertexX, c.y - tile.OriginVertexZ)) holedInData++;
+                if (tile.Terrain.terrainData.IsHole((c.x - tile.OriginVertexX) * per, (c.y - tile.OriginVertexZ) * per)) holedInData++;
             }
             Check("all four corner cells are open, each in its own tile", holed == 4, holed + " of 4");
             Check("the hole mask of the tile each corner cell is in has it", holedInData == 4, holedInData + " of 4");
 
             Vector3 corner = new Vector3(grid.Origin.x + seam * cell, 0f, grid.Origin.z + seam * cell);
-            float cornerSurface = grid.GetMetres(seam, seam);
+            float cornerSurface = Drawn(seam, seam);
             Collider[] lip = Physics.OverlapCapsule(corner + Vector3.up * (cornerSurface - 1.2f), corner + Vector3.up * (cornerSurface - 0.4f),
                                                     0.3f, ~0, QueryTriggerInteraction.Ignore);
             int terrainAtCorner = 0;
@@ -312,13 +314,13 @@ namespace Terraform.Play
 
         IEnumerator RaiseOnSeam(HeightGrid grid, float cell, int vx, int vz, string label)
         {
-            Vector3 vertex = new Vector3(grid.Origin.x + vx * cell, grid.GetMetres(vx, vz), grid.Origin.z + vz * cell);
+            Vector3 vertex = new Vector3(grid.Origin.x + vx * cell, Drawn(vx, vz), grid.Origin.z + vz * cell);
             float before = grid.GetMetres(vx, vz);
 
             Vector3 eye = vertex + new Vector3(-1.1f, 1.6f, -1.1f);
             for (int i = 0; i < 5; i++)
             {
-                Vector3 target = new Vector3(vertex.x, grid.GetMetres(vx, vz), vertex.z);
+                Vector3 target = new Vector3(vertex.x, Drawn(vx, vz), vertex.z);
                 _scene.ScriptedTerraform(eye, (target - eye).normalized, +1);
             }
 
@@ -326,6 +328,8 @@ namespace Terraform.Play
             yield return null;
 
             float after = grid.GetMetres(vx, vz);
+            float drawn = Drawn(vx, vz);
+            int detail = _scene.World.Hybrid.Ground.SamplesPerCell;
             int sharing = 0, agreeing = 0, collisionAgreeing = 0;
 
             foreach (UnityTerrainView tile in _scene.TerrainView.Tiles)
@@ -334,14 +338,14 @@ namespace Terraform.Play
                 if (lx < 0 || lz < 0 || lx > tile.Cells || lz > tile.Cells) continue;
                 sharing++;
 
-                float held = tile.Terrain.terrainData.GetHeight(lx, lz) + tile.transform.position.y;
-                if (Mathf.Abs(held - after) < 0.01f) agreeing++;
+                float held = tile.Terrain.terrainData.GetHeight(lx * detail, lz * detail) + tile.transform.position.y;
+                if (Mathf.Abs(held - drawn) < 0.01f) agreeing++;
 
                 // This tile's own collider, a hair inside the tile, straight down onto the vertex.
                 Vector3 inside = new Vector3(vertex.x + (lx == 0 ? 0.002f : lx == tile.Cells ? -0.002f : 0f), 1000f,
                                              vertex.z + (lz == 0 ? 0.002f : lz == tile.Cells ? -0.002f : 0f));
                 RaycastHit hit;
-                if (tile.TerrainCollider.Raycast(new Ray(inside, Vector3.down), out hit, 3000f) && Mathf.Abs(hit.point.y - after) < 0.03f)
+                if (tile.TerrainCollider.Raycast(new Ray(inside, Vector3.down), out hit, 3000f) && Mathf.Abs(hit.point.y - drawn) < 0.03f)
                     collisionAgreeing++;
             }
 
@@ -375,7 +379,7 @@ namespace Terraform.Play
                 for (int cx = pitX - 1; cx <= seam + 2; cx++)
                 {
                     Vector3 at = CellCentre(grid, cell, cx, cz);
-                    float h = VertexSurface.MetresAtWorld(grid, at.x, at.z);
+                    float h = _scene.World.GroundMetresAt(at.x, at.z);
                     low = Mathf.Min(low, h);
                     high = Mathf.Max(high, h);
                 }
@@ -427,7 +431,7 @@ namespace Terraform.Play
                 {
                     float x = alongZ ? line + offset : along;
                     float z = alongZ ? along : line + offset;
-                    float expected = VertexSurface.MetresAtWorld(grid, x, z);
+                    float expected = _scene.World.GroundMetresAt(x, z);
 
                     samples++;
                     List<RaycastHit> hits = HitsDown(new Vector3(x, 0f, z));
@@ -445,6 +449,9 @@ namespace Terraform.Play
             Check("no cracks along " + name, cracks == 0, cracks + " samples fell through");
             Check("no steps along " + name, steps == 0, steps + " samples off");
         }
+
+        /// <summary>The ground as drawn at a grid point, which the smooth surface keeps softer than the stored height.</summary>
+        float Drawn(int vx, int vz) { return _scene.World.PlotWorld(vx, vz).y; }
 
         static Vector3 CellCentre(HeightGrid grid, float cell, int cx, int cz)
         {

@@ -24,6 +24,10 @@ namespace Terraform.View
     {
         readonly List<UnityTerrainView> _tiles = new List<UnityTerrainView>();
         HeightGrid _grid;
+
+        /// <summary>The surface being drawn: where the ground is, wherever anything needs to stand on it.</summary>
+        public IGroundSurface Ground { get; private set; }
+
         int _perSide = 1;
         int _tileCells;
 
@@ -43,10 +47,11 @@ namespace Terraform.View
             return cells >= 32 && (cells & (cells - 1)) == 0;
         }
 
-        public bool Initialise(HeightGrid grid, float heightRange, Color surfaceColour, int perSide)
+        public bool Initialise(HeightGrid grid, float heightRange, Color surfaceColour, int perSide, IGroundSurface ground)
         {
             var watch = System.Diagnostics.Stopwatch.StartNew();
             _grid = grid;
+            Ground = ground;
             _perSide = Mathf.Max(1, perSide);
 
             if (!SupportsGrid(grid, _perSide))
@@ -68,7 +73,7 @@ namespace Terraform.View
                     go.transform.SetParent(transform, false);
 
                     UnityTerrainView tile = go.AddComponent<UnityTerrainView>();
-                    Valid &= tile.Initialise(grid, heightRange, surfaceColour, tx * _tileCells, tz * _tileCells, _tileCells, true);
+                    Valid &= tile.Initialise(grid, heightRange, surfaceColour, tx * _tileCells, tz * _tileCells, _tileCells, true, ground);
                     _tiles.Add(tile);
                 }
             }

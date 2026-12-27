@@ -369,7 +369,7 @@ namespace Terraform.Play
                     }
                 }
 
-                Vector3 vertex = new Vector3(grid.Origin.x + bestX * cell, best, grid.Origin.z + bestZ * cell);
+                Vector3 vertex = _scene.World.PlotWorld(bestX, bestZ);
                 Vector3 eye = vertex + new Vector3(-1.5f, 1.6f, 0f);
 
                 var watch = Stopwatch.StartNew();
@@ -387,7 +387,7 @@ namespace Terraform.Play
                 {
                     _probes.Add(new Probe
                     {
-                        Vx = bestX, Vz = bestZ, At = vertex, Expected = grid.GetMetres(bestX, bestZ),
+                        Vx = bestX, Vz = bestZ, At = vertex, Expected = _scene.World.PlotWorld(bestX, bestZ).y,
                         Start = now, StartFrame = Time.frameCount,
                     });
                 }
@@ -398,7 +398,7 @@ namespace Terraform.Play
                 int cx = tile.x * TileMetres + TileMetres / 2;
                 int cz = tile.y * TileMetres + TileMetres / 2;
                 Vector3 centre = new Vector3(grid.Origin.x + (cx + 0.5f) * cell, 0f, grid.Origin.z + (cz + 0.5f) * cell);
-                float surface = VertexSurface.MetresAtWorld(grid, centre.x, centre.z);
+                float surface = _scene.World.GroundMetresAt(centre.x, centre.z);
 
                 var watch = Stopwatch.StartNew();
                 string note = _scene.ScriptedMine(new Vector3(centre.x + 0.01f, surface + 1.6f, centre.z), Vector3.down);
@@ -448,7 +448,7 @@ namespace Terraform.Play
             HeightGrid grid = _scene.Grid;
             float half = grid.CellsX * grid.CellSize * 0.5f;
             float x = grid.Origin.x + half, z = grid.Origin.z + half;
-            return new Vector3(x, VertexSurface.MetresAtWorld(grid, x, z), z);
+            return new Vector3(x, _scene.World.GroundMetresAt(x, z), z);
         }
 
         void ViewOverview()
@@ -470,7 +470,7 @@ namespace Terraform.Play
             Vector3 c = MapCentre();
             float x = c.x - WalkMetresPerSecond * WalkSeconds * 0.5f + elapsed * WalkMetresPerSecond;
             float z = c.z + 16f;
-            _eye = new Vector3(x, VertexSurface.MetresAtWorld(_scene.Grid, x, z) + 1.8f, z);
+            _eye = new Vector3(x, _scene.World.GroundMetresAt(x, z) + 1.8f, z);
             _look = _eye + new Vector3(100f, -6f, 0f);
         }
 

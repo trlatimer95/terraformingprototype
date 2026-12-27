@@ -60,11 +60,150 @@ namespace Terraform.Diagnostics
 
             _scene.Rig.Hold = true;   // the controller would otherwise put the camera back
 
-            yield return Levelling();
-            yield return Brushing();
+            if (_scene.World.Shovels)
+            {
+                yield return Shovelling();
+            }
+            else
+            {
+                yield return Levelling();
+                yield return Brushing();
+            }
 
             Say("done, pictures in {0}", Path.GetFullPath(_dir));
             Application.Quit(0);
+        }
+
+        // ---- the shovel ---------------------------------------------------------------------
+
+        /// <summary>
+        /// Dig a few shovels, drop a few, then level an area by clicking alone -- checking that what the
+        /// player would stand on, the collision, ends up flat and not only the stored heights.
+        /// </summary>
+        IEnumerator Shovelling()
+        {
+            TerraformTool tool = _scene.Tool;
+            HeightGrid grid = _scene.Grid;
+
+            int px, pz;
+            if (!FindSlope(grid, out px, out pz)) { Say("no slope found to level"); yield break; }
+
+            Vector3 centre = _scene.World.PlotWorld(px, pz);
+            Vector3 eye = centre + new Vector3(-1.6f, 3.4f, -1.6f);
+            Vector3 forward = (centre - eye).normalized;
+            Look(eye, centre);
+
+            tool.SetSurfaceTool(TerraformTool.SurfaceTool.Sculpt);
+            tool.ScriptedAim(eye, forward);
+            yield return null;
+            yield return null;
+            if (!tool.HasTarget) { Check("the scripted eye reaches the ground", false); yield break; }
+            yield return Shot("1-ground");
+
+            // Down five and back up nine, always at the same plot, following it as it moves.
+            int vx = tool.TargetVx, vz = tool.TargetVz;
+            int start = grid.GetRaw(vx, vz), soil = tool.SoilUnits, shovel = _scene.World.Settings.ShovelUnits;
+            for (int i = 0; i < 5; i++) { AimAt(tool, eye, vx, vz, -1); yield return null; }
+            Check("five clicks dug exactly five shovels", grid.GetRaw(vx, vz) == start - 5 * shovel && tool.SoilUnits == soil + 5 * shovel);
+            yield return Shot("2-dug-five");
+
+            for (int i = 0; i < 9; i++) { AimAt(tool, eye, vx, vz, +1); yield return null; }
+            Check("nine clicks dropped exactly nine", grid.GetRaw(vx, vz) == start + 4 * shovel && tool.SoilUnits == soil - 4 * shovel);
+            yield return Shot("3-dropped-nine");
+
+            // A 5 x 5 area, locked at the height of the ground beside the mound.
+            tool.SetSurfaceTool(TerraformTool.SurfaceTool.Level);
+            tool.BrushIndex = 2;
+            Vector3 beside = _scene.World.PlotWorld(vx + 1, vz + 1);
+            tool.ScriptedAim(eye, (beside - eye).normalized);
+            tool.ToggleLevelLock();
+            tool.ScriptedAim(eye, forward);
+            yield return null;
+            yield return null;
+
+            LevelSite site = tool.CurrentSite;
+            SitePlan before = tool.Site;
+            int needed = before.CutShovels + before.FillShovels;
+            Say("level {0} x {0} at {1:0.00} m: {2} of {3} plots level, dig {4} and fill {5} shovels to go",
+                site.Size, tool.LevelMetres, before.AtLevel, before.Plots, before.CutShovels, before.FillShovels);
+            yield return Shot("4-level-before");
+
+            int clicks = 0;
+            var watch = new System.Diagnostics.Stopwatch();
+            double worst = 0;
+            Vector3 middle = _scene.World.PlotWorld(site.X0 + 2, site.Z0 + 2);
+            Vector3[] corners = { new Vector3(-1.5f, 3.4f, -1.5f), new Vector3(1.5f, 3.4f, 1.5f), new Vector3(1.5f, 3.4f, -1.5f), new Vector3(-1.5f, 3.4f, 1.5f) };
+            int stand = 0, refusedInARow = 0;
+            while (!tool.Site.Level && clicks < needed + 5 && refusedInARow < 5)
+            {
+                // Walk round to the next corner once nothing is left within reach, as a player would.
+                Vector3 at = _scene.World.PlotWorld(site.X0 + 2, site.Z0 + 2);
+                eye = middle + corners[stand];
+                int soilBefore = tool.SoilUnits;
+                watch.Restart();
+                tool.ScriptedTerraform(eye, (at - eye).normalized, -1);
+                worst = System.Math.Max(worst, watch.Elapsed.TotalMilliseconds);
+                if (tool.SoilUnits == soilBefore) { refusedInARow++; stand = (stand + 1) % corners.Length; continue; }
+                refusedInARow = 0;
+                clicks++;
+                if (clicks == needed / 2) yield return Shot("5-level-halfway");
+                yield return null;
+            }
+
+            Say("levelled in {0} clicks of {1} needed, slowest click {2:0.00} ms", clicks, needed, worst);
+            Check("levelling took exactly the shovels it said it would", tool.Site.Level && clicks == needed);
+
+            yield return new WaitForFixedUpdate();
+            float low = float.MaxValue, high = float.MinValue;
+            int missed = 0;
+            for (float z = site.Z0 + 0.5f; z <= site.Z0 + site.Size - 1.5f; z += 0.25f)
+                for (float x = site.X0 + 0.5f; x <= site.X0 + site.Size - 1.5f; x += 0.25f)
+                {
+                    float wx = grid.Origin.x + x * grid.CellSize, wz = grid.Origin.z + z * grid.CellSize;
+                    RaycastHit hit;
+                    var down = new Ray(new Vector3(wx, 3000f, wz), Vector3.down);
+                    if (!_scene.TerrainView.ColliderAt(wx, wz).Raycast(down, out hit, 6000f)) { missed++; continue; }
+                    low = Mathf.Min(low, hit.point.y);
+                    high = Mathf.Max(high, hit.point.y);
+                }
+            Say("collision inside the outer ring varies by {0:0.0000} m, {1} samples missed", high - low, missed);
+            Check("the ground underfoot is flat inside the outer ring", missed == 0 && high - low < 0.02f);
+
+            Look(middle + corners[0], middle);
+            yield return null;
+            yield return Shot("6-level-done");
+            _scene.ShowHeights = _scene.ShowMarkers = _scene.ShowPanel = false;
+            yield return null;
+            yield return null;
+            yield return Shot("7-level-done-no-overlay");
+
+            // A pit beside the levelled ground: the edge where the terrain hands over to dug ground.
+            _scene.ShowPanel = false;
+            Vector3 pit = _scene.World.PlotWorld(site.X0 + 3, site.Z0 + 3) + new Vector3(0.5f, 0f, 0.5f);
+            for (int i = 0; i < 2; i++)
+            {
+                Say("pit: {0}", tool.ScriptedMine(new Vector3(pit.x, pit.y + 1.6f, pit.z), Vector3.down));
+                yield return new WaitForFixedUpdate();
+            }
+            tool.ScriptedAim(eye, (pit - eye).normalized);
+            yield return null;
+            yield return null;
+            yield return Shot("8-pit-beside");
+        }
+
+        /// <summary>Hold the camera where the scripted player looks from, so the picture shows the work.</summary>
+        void Look(Vector3 eye, Vector3 at)
+        {
+            _scene.HoldPlayer = true;
+            if (_scene.Cam == null) return;
+            _scene.Cam.transform.position = eye;
+            _scene.Cam.transform.LookAt(at);
+            _scene.Cam.fieldOfView = 75f;
+        }
+
+        void AimAt(TerraformTool tool, Vector3 eye, int vx, int vz, int direction)
+        {
+            tool.ScriptedTerraform(eye, (_scene.World.PlotWorld(vx, vz) - eye).normalized, direction);
         }
 
         // ---- the level tool ---------------------------------------------------------------

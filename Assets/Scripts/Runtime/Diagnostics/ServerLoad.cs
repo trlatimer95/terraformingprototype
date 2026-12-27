@@ -258,13 +258,13 @@ namespace Terraform.Play
             {
                 float x = grid.Origin.x + Range(150f, worldMetres - 150f);
                 float z = grid.Origin.z + Range(150f, worldMetres - 150f);
-                float h = VertexSurface.MetresAtWorld(grid, x, z);
+                float h = _scene.World.GroundMetresAt(x, z);
                 if (h < sea + 3f) continue;
 
                 // Gentle enough to stand and work on.
                 float steepest = 0f;
                 foreach (var d in new[] { new Vector2(4f, 0f), new Vector2(-4f, 0f), new Vector2(0f, 4f), new Vector2(0f, -4f) })
-                    steepest = Mathf.Max(steepest, Mathf.Abs(VertexSurface.MetresAtWorld(grid, x + d.x, z + d.y) - h));
+                    steepest = Mathf.Max(steepest, Mathf.Abs(_scene.World.GroundMetresAt(x + d.x, z + d.y) - h));
                 if (steepest > 2.5f) continue;
 
                 bool crowded = false;
@@ -277,13 +277,13 @@ namespace Terraform.Play
             }
 
             float cx = grid.Origin.x + worldMetres * 0.5f, cz = grid.Origin.z + worldMetres * 0.5f;
-            return new Vector3(cx, VertexSurface.MetresAtWorld(grid, cx, cz), cz);
+            return new Vector3(cx, _scene.World.GroundMetresAt(cx, cz), cz);
         }
 
         Vector3 Near(HeightGrid grid, Vector3 centre, float radius)
         {
             float x = centre.x + Range(-radius, radius), z = centre.z + Range(-radius, radius);
-            return new Vector3(x, VertexSurface.MetresAtWorld(grid, x, z), z);
+            return new Vector3(x, _scene.World.GroundMetresAt(x, z), z);
         }
 
         void Wander(SimPlayer p, float dt)
@@ -296,7 +296,7 @@ namespace Terraform.Play
                 return;
             }
             p.Position += to.normalized * Mathf.Min(1.4f * dt, to.magnitude);
-            p.Position.y = VertexSurface.MetresAtWorld(_scene.Grid, p.Position.x, p.Position.z);
+            p.Position.y = _scene.World.GroundMetresAt(p.Position.x, p.Position.z);
         }
 
         // ---- edits ------------------------------------------------------------------------------
@@ -309,7 +309,7 @@ namespace Terraform.Play
 
             int vx, vz;
             if (!grid.WorldToNearestVertex(new Vector3(x, 0f, z), out vx, out vz)) return;
-            var target = new Vector3(grid.Origin.x + vx * grid.CellSize, grid.GetMetres(vx, vz), grid.Origin.z + vz * grid.CellSize);
+            var target = _scene.World.PlotWorld(vx, vz);
 
             float angle = Range(0f, Mathf.PI * 2f);
             Vector3 eye = target + new Vector3(Mathf.Cos(angle) * 1.5f, 1.6f, Mathf.Sin(angle) * 1.5f);

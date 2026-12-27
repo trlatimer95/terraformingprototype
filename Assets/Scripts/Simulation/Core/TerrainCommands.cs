@@ -94,6 +94,8 @@ namespace Terraform.Core
             Prepare(grid);
 
             _old = new ushort[W * H];
+            _movedUnits = 0;   // a redo applies the same command again
+            _netUnits = 0;
 
             float before = TouchedVolume(grid);
 

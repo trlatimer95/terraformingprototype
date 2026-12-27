@@ -64,6 +64,8 @@ namespace Terraform.View
         static readonly Color VeryLow = new Color(0.2f, 0.3f, 1f);
 
         HeightGrid _grid;
+        IGroundSurface _ground;
+        bool _plots;
 
         Mesh _mesh;
         MeshRenderer _renderer;
@@ -80,9 +82,15 @@ namespace Terraform.View
         static readonly List<Color> Colours = new List<Color>();
         static readonly List<int> Tris = new List<int>();
 
-        public void Initialise(HeightGrid grid, Material lines)
+        /// <summary>
+        /// With <paramref name="plots"/>, outlines the square each stored height stands for instead of
+        /// joining the points: a shovel works a patch of ground, and that is what should light up.
+        /// </summary>
+        public void Initialise(HeightGrid grid, IGroundSurface ground, bool plots, Material lines)
         {
             _grid = grid;
+            _ground = ground;
+            _plots = plots;
 
             _mesh = new Mesh { name = "Surface Grid" };
             _mesh.MarkDynamic();
@@ -193,6 +201,8 @@ namespace Terraform.View
                     float dx = at.x - focus.x, dz = at.z - focus.z;
                     if (dx * dx + dz * dz > rangeSq) continue;
 
+                    if (_plots) { Plot(vx, vz); continue; }
+
                     // Each vertex contributes the two edges leaving it, so every edge is emitted
                     // once rather than once per cell that touches it.
                     Edge(vx, vz, vx + 1, vz);
@@ -211,6 +221,45 @@ namespace Terraform.View
             _mesh.RecalculateBounds();
         }
 
+        /// <summary>
+        /// One plot's outline, laid on the drawn ground and coloured by the plot's own height. Set in
+        /// from its edge so neighbours at different heights each keep their own colour.
+        /// </summary>
+        void Plot(int vx, int vz)
+        {
+            const float half = 0.46f;
+            bool working = InFootprint(vx, vz);
+            Color colour = ColourFor(Difference(vx, vz), working ? 0.95f : 0.35f);
+            float width = working ? Size * 0.8f : Size * 0.4f;
+
+            Side(vx - half, vz - half, vx + half, vz - half, width, colour);
+            Side(vx + half, vz - half, vx + half, vz + half, width, colour);
+            Side(vx + half, vz + half, vx - half, vz + half, width, colour);
+            Side(vx - half, vz + half, vx - half, vz - half, width, colour);
+        }
+
+        void Side(float ax, float az, float bx, float bz, float width, Color colour)
+        {
+            // The ground bends between samples, so the line bends with it.
+            int pieces = Mathf.Max(2, _ground.SamplesPerCell);
+            Vector3 from = OnGround(ax, az);
+
+            for (int i = 1; i <= pieces; i++)
+            {
+                float t = i / (float)pieces;
+                Vector3 to = OnGround(Mathf.Lerp(ax, bx, t), Mathf.Lerp(az, bz, t));
+                Ribbon(from, to, width, colour, colour);
+                from = to;
+            }
+        }
+
+        Vector3 OnGround(float gx, float gz)
+        {
+            gx = Mathf.Clamp(gx, 0f, _grid.CellsX);
+            gz = Mathf.Clamp(gz, 0f, _grid.CellsZ);
+            return _grid.Origin + new Vector3(gx * _grid.CellSize, _ground.MetresAt(gx, gz) + Lift, gz * _grid.CellSize) - transform.position;
+        }
+
         void Edge(int ax, int az, int bx, int bz)
         {
             if (!_grid.InBounds(ax, az) || !_grid.InBounds(bx, bz)) return;
@@ -221,17 +270,20 @@ namespace Terraform.View
             a.y += Lift;
             b.y += Lift;
 
-            // Across the edge, flat on the ground.
-            Vector3 along = (b - a);
-            along.y = 0f;
-
-            Vector3 across = Vector3.Cross(Vector3.up, along.normalized) * (Size * 0.5f);
-
             // The footprint reads at full strength; everything else is there to be read past.
             float alpha = InFootprint(ax, az) && InFootprint(bx, bz) ? 0.95f : 0.5f;
 
             Color ca = ColourFor(Difference(ax, az), alpha);
             Color cb = ColourFor(Difference(bx, bz), alpha);
+            Ribbon(a, b, Size, ca, cb);
+        }
+
+        static void Ribbon(Vector3 a, Vector3 b, float width, Color ca, Color cb)
+        {
+            // Across the edge, flat on the ground.
+            Vector3 along = b - a;
+            along.y = 0f;
+            Vector3 across = Vector3.Cross(Vector3.up, along.normalized) * (width * 0.5f);
 
             int i = Verts.Count;
 

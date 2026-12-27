@@ -14,6 +14,18 @@ namespace Terraform.Simulation
         /// <summary>Underground storage spacing: 1 m is one column per square metre.</summary>
         public float ColumnSize = 1f;
 
+        /// <summary>
+        /// Samples drawn per cell for the smooth shovel surface, or 0 for the older surface that runs
+        /// straight from grid point to grid point.
+        /// </summary>
+        public int SurfaceDetail;
+
+        /// <summary>How far one shovel moves one plot, in height units. Two is 0.1 m.</summary>
+        public int ShovelUnits = 2;
+
+        /// <summary>Highest ground a shovel may build, in metres. Zero means no limit but the grid's own.</summary>
+        public float CeilingMetres;
+
         public float BrickMetres = 4f;
         public float FloorMetres = 0f;
 
@@ -50,6 +62,34 @@ namespace Terraform.Simulation
 
         /// <summary>Vertices that may have moved, inclusive. The whole grid for an undo.</summary>
         public int VertexMinX, VertexMinZ, VertexMaxX, VertexMaxZ;
+    }
+
+    /// <summary>A square of plots being brought to one height, a shovel at a time.</summary>
+    public struct LevelSite
+    {
+        /// <summary>First plot, and how many across.</summary>
+        public int X0, Z0, Size;
+        public ushort TargetRaw;
+
+        public bool Contains(int vx, int vz)
+        {
+            return vx >= X0 && vz >= Z0 && vx < X0 + Size && vz < Z0 + Size;
+        }
+    }
+
+    /// <summary>What a level site still needs, counted in height units so it is exact.</summary>
+    public struct SitePlan
+    {
+        public int Plots;
+        public int AtLevel;
+        public int CutUnits;
+        public int FillUnits;
+
+        /// <summary>Clicks left: a plot part of a shovel out still takes one.</summary>
+        public int CutShovels;
+        public int FillShovels;
+
+        public bool Level { get { return Plots > 0 && AtLevel == Plots; } }
     }
 
     /// <summary>The outcome of a swing.</summary>
@@ -106,7 +146,7 @@ namespace Terraform.Simulation
             Grid = grid;
             Settings = settings;
 
-            Hybrid = new HybridWorld(new VertexGround(grid), settings.ColumnSize,
+            Hybrid = new HybridWorld(GroundFor(grid, settings.SurfaceDetail), settings.ColumnSize,
                                      Mathf.Max(1, Mathf.RoundToInt(settings.BrickMetres / settings.CellSize)),
                                      settings.FloorMetres);
 
@@ -124,6 +164,29 @@ namespace Terraform.Simulation
             };
         }
 
+        /// <summary>The surface a grid is drawn as. The renderer and the world must ask for the same one.</summary>
+        public static IGroundSurface GroundFor(HeightGrid grid, int surfaceDetail)
+        {
+            return surfaceDetail > 0 ? (IGroundSurface)new SmoothGround(grid, surfaceDetail) : new VertexGround(grid);
+        }
+
+        /// <summary>Whether the surface is worked in plots, one shovel at a time.</summary>
+        public bool Shovels { get { return Settings.SurfaceDetail > 0; } }
+
+        /// <summary>Height of the drawn ground at a world point, in metres.</summary>
+        public float GroundMetresAt(float worldX, float worldZ)
+        {
+            return Hybrid.Ground.MetresAt((worldX - Grid.Origin.x) / Grid.CellSize, (worldZ - Grid.Origin.z) / Grid.CellSize);
+        }
+
+        /// <summary>The drawn ground at the middle of a plot. Softer than the plot's own stored height.</summary>
+        public Vector3 PlotWorld(int vx, int vz)
+        {
+            return new Vector3(Grid.Origin.x + vx * Grid.CellSize,
+                               Grid.Origin.y + Hybrid.Ground.MetresAt(vx, vz),
+                               Grid.Origin.z + vz * Grid.CellSize);
+        }
+
         // ---- addressing ------------------------------------------------------------------
 
         public int InteractionCells { get { return Grid.CellsX; } }
@@ -139,7 +202,7 @@ namespace Terraform.Simulation
         /// <summary>Height at the middle of an interaction cell.</summary>
         public float InteractionHeight(int cx, int cz)
         {
-            return VertexSurface.MetresAt(Grid, cx + 0.5f, cz + 0.5f);
+            return Hybrid.Ground.MetresAt(cx + 0.5f, cz + 0.5f);
         }
 
         /// <summary>Whether the spans own the ground under an interaction cell.</summary>
@@ -280,6 +343,157 @@ namespace Terraform.Simulation
             return cellsW > 0 && cellsH > 0;
         }
 
+        // ---- the shovel ------------------------------------------------------------------
+
+        /// <summary>Volume of one height unit over one plot, in cubic metres. Exact on the smooth surface.</summary>
+        public float UnitVolume { get { return HeightGrid.MetresPerUnit * Grid.CellArea; } }
+
+        /// <summary>Volume of one shovel, in cubic metres.</summary>
+        public float ShovelVolume { get { return Settings.ShovelUnits * UnitVolume; } }
+
+        /// <summary>
+        /// Plots nearer the edge than this spill past it, where there is no ground to count.
+        /// </summary>
+        const int EdgePlots = 2;
+
+        /// <summary>
+        /// One shovel at one plot: dug for a negative direction, dropped for a positive one. The one
+        /// action a click makes, and it either moves exactly one shovel or changes nothing and says why.
+        /// </summary>
+        public SurfaceEdit Shovel(int vx, int vz, int direction)
+        {
+            return MovePlot(vx, vz, direction < 0 ? -Settings.ShovelUnits : Settings.ShovelUnits);
+        }
+
+        SurfaceEdit MovePlot(int vx, int vz, int deltaUnits)
+        {
+            string refusal = WhyNotPlot(vx, vz, deltaUnits);
+            if (refusal != null) return new SurfaceEdit { Refusal = refusal };
+
+            var command = new VertexAdjustCommand(vx, vz, 1, 1, vx, vz, deltaUnits, MaxStepUnits, 0f);
+            return Apply(command, vx - 2, vz - 2, vx + 1, vz + 1);
+        }
+
+        const string RimRefusal = "the edge of a mine opening cannot be shovelled";
+
+        /// <summary>The rules a plot can be judged on before anything moves. Null when it may.</summary>
+        string WhyNotPlot(int vx, int vz, int deltaUnits)
+        {
+            if (vx < EdgePlots || vz < EdgePlots || vx > Grid.CellsX - EdgePlots || vz > Grid.CellsZ - EdgePlots)
+                return "too close to the edge of the world";
+
+            float after = HeightGrid.ToMetres(Grid.GetRaw(vx, vz) + deltaUnits);
+            if (deltaUnits < 0 && after < Settings.FloorMetres + HybridWorld.MinRoof) return "that is as deep as the ground goes";
+            if (deltaUnits > 0 && Settings.CeilingMetres > 0f && after > Settings.CeilingMetres) return "that is as high as the ground goes";
+
+            // The rim only: a plot overlaps the four cells around its middle, and one of them being
+            // open means part of this shovel would be working thin air.
+            for (int j = -1; j <= 0; j++)
+                for (int i = -1; i <= 0; i++)
+                    if (CellDugOpen(vx + i, vz + j)) return RimRefusal;
+
+            return null;
+        }
+
+        /// <summary>
+        /// One shovel toward a level site's height, at whichever plot within reach is furthest from
+        /// it: digging before filling on a tie, then the plot nearest the aim. Working the worst plot
+        /// first keeps the site tidy at every stage, and never wastes a click.
+        /// </summary>
+        public SurfaceEdit LevelOne(LevelSite site, Vector3 from, float reach, int aimVx, int aimVz, out int movedVx, out int movedVz)
+        {
+            movedVx = aimVx;
+            movedVz = aimVz;
+
+            var candidates = new List<Candidate>();
+            bool workLeft = false;
+
+            for (int vz = Mathf.Max(0, site.Z0); vz <= Mathf.Min(Grid.CellsZ, site.Z0 + site.Size - 1); vz++)
+            {
+                for (int vx = Mathf.Max(0, site.X0); vx <= Mathf.Min(Grid.CellsX, site.X0 + site.Size - 1); vx++)
+                {
+                    int difference = site.TargetRaw - Grid.GetRaw(vx, vz);
+                    if (difference == 0) continue;
+                    workLeft = true;
+
+                    float dx = Grid.Origin.x + vx * Grid.CellSize - from.x;
+                    float dz = Grid.Origin.z + vz * Grid.CellSize - from.z;
+                    if (dx * dx + dz * dz > reach * reach) continue;
+
+                    int ax = vx - aimVx, az = vz - aimVz;
+                    candidates.Add(new Candidate { Vx = vx, Vz = vz, Difference = difference, AimSq = ax * ax + az * az });
+                }
+            }
+
+            if (!workLeft) return new SurfaceEdit { Refusal = "this area is level" };
+            if (candidates.Count == 0) return new SurfaceEdit { Refusal = "nothing left within reach - walk to the plots still coloured" };
+
+            candidates.Sort(Candidate.WorstFirst);
+
+            // The worst plot may be held by a slope, a roof or a rim while others are free.
+            var edit = new SurfaceEdit();
+            string firstRefusal = null;
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                Candidate c = candidates[i];
+                int step = Mathf.Clamp(c.Difference, -Settings.ShovelUnits, Settings.ShovelUnits);
+
+                edit = MovePlot(c.Vx, c.Vz, step);
+                if (edit.Applied)
+                {
+                    movedVx = c.Vx;
+                    movedVz = c.Vz;
+                    return edit;
+                }
+                if (firstRefusal == null) firstRefusal = edit.Refusal;
+            }
+
+            edit.Refusal = firstRefusal;
+            return edit;
+        }
+
+        struct Candidate
+        {
+            public int Vx, Vz, Difference, AimSq;
+
+            public static int WorstFirst(Candidate a, Candidate b)
+            {
+                int c = Mathf.Abs(b.Difference).CompareTo(Mathf.Abs(a.Difference));
+                if (c == 0) c = a.Difference.CompareTo(b.Difference);   // negative is a cut
+                if (c == 0) c = a.AimSq.CompareTo(b.AimSq);
+                if (c == 0) c = a.Vz.CompareTo(b.Vz);                   // so a server and a test agree
+                return c != 0 ? c : a.Vx.CompareTo(b.Vx);
+            }
+        }
+
+        /// <summary>What a site still needs, without touching anything.</summary>
+        public SitePlan PlanSite(LevelSite site)
+        {
+            var plan = new SitePlan();
+            int shovel = Mathf.Max(1, Settings.ShovelUnits);
+
+            for (int vz = Mathf.Max(0, site.Z0); vz <= Mathf.Min(Grid.CellsZ, site.Z0 + site.Size - 1); vz++)
+            {
+                for (int vx = Mathf.Max(0, site.X0); vx <= Mathf.Min(Grid.CellsX, site.X0 + site.Size - 1); vx++)
+                {
+                    int over = Grid.GetRaw(vx, vz) - site.TargetRaw;
+                    plan.Plots++;
+
+                    if (over == 0) plan.AtLevel++;
+                    else if (over > 0) { plan.CutUnits += over; plan.CutShovels += (over + shovel - 1) / shovel; }
+                    else { plan.FillUnits -= over; plan.FillShovels += (shovel - 1 - over) / shovel; }
+                }
+            }
+
+            return plan;
+        }
+
+        string RoofRefusal()
+        {
+            return string.Format("would leave {0:0.00} m of roof over a tunnel, minimum {1:0.00} m",
+                                 Hybrid.LastRoofMetres, HybridWorld.MinRoof);
+        }
+
         SurfaceEdit Apply(VertexRectCommand command, int rx0, int rz0, int rx1, int rz1)
         {
             var edit = new SurfaceEdit();
@@ -299,15 +513,15 @@ namespace Terraform.Simulation
                 Hybrid.ResyncCells(rx0, rz0, rx1, rz1);
                 Hybrid.ClearDirty();
 
-                edit.Refusal = string.Format("would leave {0:0.00} m of roof over a tunnel, minimum {1:0.00} m",
-                                             Hybrid.LastRoofMetres, HybridWorld.MinRoof);
+                edit.Refusal = RoofRefusal();
                 return edit;
             }
 
-            // The command already measured what it moved, over the triangulation the terrain
-            // uses; recomputing it here would be a second opinion that could disagree.
+            // The command already measured what it moved, over the triangulation the old surface
+            // uses; recomputing it here would be a second opinion that could disagree. The smooth
+            // surface needs no measuring: a unit of one plot is always the same volume.
             edit.Applied = true;
-            edit.Volume = command.SignedVolume;
+            edit.Volume = Shovels ? command.NetUnits * UnitVolume : command.SignedVolume;
             edit.MovedUnits = command.MovedUnits;
             edit.NetUnits = command.NetUnits;
 
@@ -319,15 +533,45 @@ namespace Terraform.Simulation
             return edit;
         }
 
-        /// <summary>Take back the last surface edit. Moves anything, so reports the whole grid.</summary>
+        /// <summary>Take back the last surface edit, unless that would break into a tunnel dug since.</summary>
         public SurfaceEdit Undo()
         {
             var edit = new SurfaceEdit();
-            if (!_log.Undo(Grid)) return edit;
+            if (!_log.Undo(Grid)) { edit.Refusal = "nothing to undo"; return edit; }
+
+            var command = (VertexRectCommand)_log.LastUndone;
+            int rx0 = command.Vx0 - 2, rz0 = command.Vz0 - 2;
+            int rx1 = command.Vx0 + command.W, rz1 = command.Vz0 + command.H;
+
+            // A mine opened here since: the same rim a shovel may not touch, undo may not either.
+            for (int cz = command.Vz0 - 1; Shovels && cz < command.Vz0 + command.H; cz++)
+            {
+                for (int cx = command.Vx0 - 1; cx < command.Vx0 + command.W; cx++)
+                {
+                    if (!CellDugOpen(cx, cz)) continue;
+                    _log.Redo(Grid);
+                    edit.Refusal = RimRefusal;
+                    return edit;
+                }
+            }
+
+            // Columns under the ground that moved must follow it back, and taking back soil laid over
+            // a tunnel is still a cut above one.
+            if (!Hybrid.ResyncCells(rx0, rz0, rx1, rz1))
+            {
+                _log.Redo(Grid);
+                edit.Refusal = RoofRefusal();
+                return edit;
+            }
 
             edit.Applied = true;
-            edit.VertexMaxX = Grid.CellsX;
-            edit.VertexMaxZ = Grid.CellsZ;
+            edit.Volume = Shovels ? -command.NetUnits * UnitVolume : -command.SignedVolume;
+            edit.MovedUnits = command.MovedUnits;
+            edit.NetUnits = -command.NetUnits;
+            edit.VertexMinX = rx0;
+            edit.VertexMinZ = rz0;
+            edit.VertexMaxX = rx1 + 1;
+            edit.VertexMaxZ = rz1 + 1;
             return edit;
         }
 
@@ -432,7 +676,7 @@ namespace Terraform.Simulation
             Hybrid.Ore = new OreField(
                 (float wx, float wz, out float elevation, out bool rocky) =>
                 {
-                    elevation = Mathf.Clamp01((VertexSurface.MetresAtWorld(Grid, wx, wz) - lowest) / span);
+                    elevation = Mathf.Clamp01((GroundMetresAt(wx, wz) - lowest) / span);
                     rocky = SoilThicknessAt(wx, wz) < 0.05f;
                 },
                 seed);
@@ -580,7 +824,7 @@ namespace Terraform.Simulation
                     : (v <= u ? c00 * (1f - u) + c10 * (u - v) + c11 * v
                               : c00 * (1f - v) + c11 * u + c01 * (v - u));
 
-                float truth = VertexSurface.MetresAt(Grid, u0 + u * k, v0 + v * k);
+                float truth = Hybrid.Ground.MetresAt(u0 + u * k, v0 + v * k);
                 worst = Mathf.Max(worst, Mathf.Abs(drawn - truth));
             }
 

@@ -64,6 +64,12 @@ namespace Terraform.View
 
         HeightGrid _grid;
 
+        // What is drawn, which may be sampled several times per cell. _detail is how many, and
+        // _samples how many this terrain is across.
+        IGroundSurface _ground;
+        int _detail = 1;
+        int _samples;
+
         // The part of the grid this terrain draws: vertex (_ox, _oz) is its corner, _cells across.
         // The whole grid unless it is one tile of several.
         int _ox, _oz, _cells;
@@ -80,7 +86,6 @@ namespace Terraform.View
         bool[,] _solid;
         int _holesRes;
         float _heightRange;
-        bool _logged;
 
         /// <summary>
         /// Unity Terrain heightmaps must be square and 2^n+1 (33, 65, 129, ...). Our grid
@@ -115,9 +120,13 @@ namespace Terraform.View
         /// A world of tiles pays that rebuild once at the end rather than once per tile.
         /// </summary>
         public bool Initialise(HeightGrid grid, float heightRange, Color surfaceColour,
-                               int originVertexX, int originVertexZ, int cells, bool deferHeightSync)
+                               int originVertexX, int originVertexZ, int cells, bool deferHeightSync,
+                               IGroundSurface ground = null)
         {
             _grid = grid;
+            _ground = ground ?? new VertexGround(grid);
+            _detail = _ground.SamplesPerCell;
+            _samples = cells * _detail;
             _heightRange = heightRange;
             _ox = originVertexX;
             _oz = originVertexZ;
@@ -150,7 +159,7 @@ namespace Terraform.View
             _data.name = "P0 TerrainData (runtime, unsaved)";
 
             // Order matters: assigning heightmapResolution resets size back to default.
-            _data.heightmapResolution = _cells + 1;
+            _data.heightmapResolution = _samples + 1;
             _data.size = new Vector3(_cells * grid.CellSize, heightRange, _cells * grid.CellSize);
 
             // A terrain with no layers falls back to a render path that ignores the holes
@@ -170,7 +179,7 @@ namespace Terraform.View
 
             transform.position = grid.Origin + new Vector3(_ox * grid.CellSize, 0f, _oz * grid.CellSize);
 
-            _heights = new float[_cells + 1, _cells + 1];
+            _heights = new float[_samples + 1, _samples + 1];
 
             // Size the holes map from Unity rather than assuming it matches the cell grid.
             // It is normally heightmapResolution-1, but assuming that and being wrong makes
@@ -283,13 +292,13 @@ namespace Terraform.View
             // only because heightRange is small; at 600 m the quantisation would be ~9 mm.
             float inv = 1f / _heightRange;
 
-            for (int vz = 0; vz <= _cells; vz++)
+            var row = new float[_samples + 1];
+            for (int sz = 0; sz <= _samples; sz++)
             {
-                for (int vx = 0; vx <= _cells; vx++)
-                {
-                    // Terrain's array is indexed [z, x], not [x, z].
-                    _heights[vz, vx] = Mathf.Clamp01(_grid.GetMetres(_ox + vx, _oz + vz) * inv);
-                }
+                _ground.SampleRow(_ox * _detail, row.Length, _oz * _detail + sz, row);
+
+                // Terrain's array is indexed [z, x], not [x, z].
+                for (int sx = 0; sx < row.Length; sx++) _heights[sz, sx] = Mathf.Clamp01(row[sx] * inv);
             }
         }
 
@@ -332,19 +341,24 @@ namespace Terraform.View
             var sw = System.Diagnostics.Stopwatch.StartNew();
 
             float inv = 1f / _heightRange;
-            var region = new float[vz1 - vz0 + 1, vx1 - vx0 + 1];
+            int w = (vx1 - vx0) * _detail + 1, h = (vz1 - vz0) * _detail + 1;
+            var region = new float[h, w];
+            var row = new float[w];
 
-            for (int vz = vz0; vz <= vz1; vz++)
-                for (int vx = vx0; vx <= vx1; vx++)
-                    region[vz - vz0, vx - vx0] = Mathf.Clamp01(_grid.GetMetres(vx, vz) * inv);
+            for (int sz = 0; sz < h; sz++)
+            {
+                _ground.SampleRow(vx0 * _detail, w, vz0 * _detail + sz, row);
+                for (int sx = 0; sx < w; sx++) region[sz, sx] = Mathf.Clamp01(row[sx] * inv);
+            }
 
+            int baseX = (vx0 - _ox) * _detail, baseZ = (vz0 - _oz) * _detail;
             if (Mode == HeightWrite.Immediate)
             {
-                _data.SetHeights(vx0 - _ox, vz0 - _oz, region);
+                _data.SetHeights(baseX, baseZ, region);
             }
             else
             {
-                _data.SetHeightsDelayLOD(vx0 - _ox, vz0 - _oz, region);
+                _data.SetHeightsDelayLOD(baseX, baseZ, region);
                 if (!_lodPending) _lodPendingSince = Time.unscaledTime;
                 _lodPending = true;
             }
@@ -369,18 +383,21 @@ namespace Terraform.View
             cz -= _oz;
             if (cx < 0 || cz < 0 || cx >= _cells || cz >= _cells) return;
 
-            int hx = Mathf.Clamp(cx * _holesRes / _cells, 0, _holesRes - 1);
-            int hz = Mathf.Clamp(cz * _holesRes / _cells, 0, _holesRes - 1);
+            // A cell is a square of hole samples, one per height sample along each side.
+            int per = Mathf.Max(1, _holesRes / _cells);
+            int hx = Mathf.Clamp(cx * per, 0, _holesRes - per);
+            int hz = Mathf.Clamp(cz * per, 0, _holesRes - per);
 
             if (_solid[hz, hx] == solid) return;
 
-            _solid[hz, hx] = solid;
+            for (int j = 0; j < per; j++)
+                for (int i = 0; i < per; i++) _solid[hz + j, hx + i] = solid;
             HoleCount += solid ? -1 : 1;
 
             _pendingMinX = Mathf.Min(_pendingMinX, hx);
             _pendingMinZ = Mathf.Min(_pendingMinZ, hz);
-            _pendingMaxX = Mathf.Max(_pendingMaxX, hx);
-            _pendingMaxZ = Mathf.Max(_pendingMaxZ, hz);
+            _pendingMaxX = Mathf.Max(_pendingMaxX, hx + per - 1);
+            _pendingMaxZ = Mathf.Max(_pendingMaxZ, hz + per - 1);
         }
 
         // The rectangle of hole samples changed since the last commit; empty when max < min.
@@ -423,69 +440,6 @@ namespace Terraform.View
             }
 
             return true;
-        }
-
-        public bool ToggleHole(int cx, int cz)
-        {
-            if (!Valid) return false;
-            cx -= _ox;
-            cz -= _oz;
-            if (cx < 0 || cz < 0 || cx >= _cells || cz >= _cells) return false;
-
-            // Identity when holesResolution == cell count, which is the expected case.
-            int hx = Mathf.Clamp(cx * _holesRes / _cells, 0, _holesRes - 1);
-            int hz = Mathf.Clamp(cz * _holesRes / _cells, 0, _holesRes - 1);
-
-            _solid[hz, hx] = !_solid[hz, hx];
-
-            try
-            {
-                _data.SetHoles(0, 0, _solid);   // false means hole
-                LastHoleError = null;
-            }
-            catch (System.Exception e)
-            {
-                _solid[hz, hx] = !_solid[hz, hx];   // roll back so state stays truthful
-                LastHoleError = e.GetType().Name;
-                Debug.LogError(string.Format(
-                    "[UnityTerrainView] SetHoles failed. holesResolution={0}, array={1}x{2}. {3}",
-                    _holesRes, _solid.GetLength(0), _solid.GetLength(1), e));
-                return false;
-            }
-
-            if (!_logged) { _logged = true; LogDiagnostics(hx, hz); }
-
-            RecountHoles();
-            return true;
-        }
-
-        /// <summary>
-        /// Printed once on the first hole. Distinguishes "the data never got set" from
-        /// "the data is set but the material is not drawing it", which look the same.
-        /// </summary>
-        void LogDiagnostics(int hx, int hz)
-        {
-            Material m = Terrain.materialTemplate;
-
-            Debug.Log(string.Format(
-                "[UnityTerrainView] first hole punched\n" +
-                "  cells {0}x{1}   heightmapResolution {2}   holesResolution {3}\n" +
-                "  wrote sample [{4},{5}] -> IsHole readback = {6}\n" +
-                "  materialTemplate = {7}   shader = {8}\n" +
-                "  Terrain.enabled = {9}   TerrainCollider.enabled = {10}",
-                _cells, _cells, _data.heightmapResolution, _holesRes,
-                hx, hz, _data.IsHole(hx, hz),
-                m == null ? "null (Unity built-in default)" : m.name,
-                m == null || m.shader == null ? "-" : m.shader.name,
-                Terrain.enabled, TerrainCollider.enabled));
-        }
-
-        void RecountHoles()
-        {
-            HoleCount = 0;
-            for (int z = 0; z < _holesRes; z++)
-                for (int x = 0; x < _holesRes; x++)
-                    if (!_solid[z, x]) HoleCount++;
         }
 
         public void ClearHoles()

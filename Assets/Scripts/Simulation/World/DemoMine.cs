@@ -95,7 +95,7 @@ namespace Terraform.Simulation
                 Debug.LogWarning("[DemoMine] no slope steep enough for an adit.");
                 site.X = grid.Origin.x + grid.CellsX * cell * 0.5f;
                 site.Z = grid.Origin.z + grid.CellsZ * cell * 0.5f;
-                site.Floor = VertexSurface.MetresAtWorld(grid, site.X, site.Z) + 0.2f;
+                site.Floor = world.GroundMetresAt(site.X, site.Z) + 0.2f;
                 return site;
             }
 

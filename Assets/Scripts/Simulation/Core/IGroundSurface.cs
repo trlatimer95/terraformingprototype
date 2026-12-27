@@ -26,6 +26,15 @@ namespace Terraform.Core
         /// <summary>Bumped on every edit, so cached derivatives know to rebuild.</summary>
         int Version { get; }
 
+        /// <summary>Heights drawn per cell along each axis. The ground is straight between them.</summary>
+        int SamplesPerCell { get; }
+
+        /// <summary>Height in metres of one sample; sample (cx * SamplesPerCell) is grid point cx.</summary>
+        float SampleMetres(int sx, int sz);
+
+        /// <summary>A run of samples along x. Must be safe to call from several threads.</summary>
+        void SampleRow(int sx0, int count, int sz, float[] row);
+
         /// <summary>Height in metres at a point in cell units, above the origin.</summary>
         float MetresAt(float gx, float gz);
 
@@ -52,6 +61,15 @@ namespace Terraform.Core
         public float CellSize { get { return Grid.CellSize; } }
         public Vector3 Origin { get { return Grid.Origin; } }
         public int Version { get { return Grid.Version; } }
+
+        public int SamplesPerCell { get { return 1; } }
+
+        public float SampleMetres(int sx, int sz) { return Grid.GetMetres(sx, sz); }
+
+        public void SampleRow(int sx0, int count, int sz, float[] row)
+        {
+            for (int i = 0; i < count; i++) row[i] = Grid.GetMetres(sx0 + i, sz);
+        }
 
         public float MetresAt(float gx, float gz) { return VertexSurface.MetresAt(Grid, gx, gz); }
         public Vector3 NormalAt(float gx, float gz) { return VertexSurface.NormalAt(Grid, gx, gz); }

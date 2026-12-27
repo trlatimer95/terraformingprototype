@@ -68,12 +68,16 @@ namespace Terraform.Play
             GUILayout.Label(string.Format("<b>Native hybrid</b>   Unity Terrain + tunnels   {0:0} fps", _fps), _panel);
 
             GUILayout.Label(Scene.Tool.Doing == TerraformTool.Job.Terraform
-                ? "Doing       <b>terraforming</b> - vertex heightfield, no vertical faces   [M]"
+                ? "Doing       <b>" + (Scene.World.Shovels ? "shovelling</b> - one click, one shovel" : "terraforming</b> - vertex heightfield, no vertical faces") + "   [M]"
                 : "Doing       <b>mining</b> - spans underneath   [M]", _panel);
 
             GUILayout.Space(4);
 
-            if (Scene.Tool.Doing == TerraformTool.Job.Terraform)
+            if (Scene.Tool.Doing == TerraformTool.Job.Terraform && Scene.World.Shovels)
+            {
+                DrawShovel();
+            }
+            else if (Scene.Tool.Doing == TerraformTool.Job.Terraform)
             {
                 bool levelling = Scene.Tool.Tool == TerraformTool.SurfaceTool.Level;
 
@@ -196,6 +200,39 @@ namespace Terraform.Play
             DrawCrosshair();
         }
 
+        /// <summary>The shovel's readout: everything in whole shovels, which is what a click costs.</summary>
+        void DrawShovel()
+        {
+            TerraformTool tool = Scene.Tool;
+            float shovel = Mathf.Max(1, Scene.World.Settings.ShovelUnits);
+            bool levelling = tool.Tool == TerraformTool.SurfaceTool.Level;
+
+            GUILayout.Label(levelling
+                ? "Tool        <b>level</b> - one shovel a click, worst plot first   [1 dig  2 level]"
+                : "Tool        <b>dig</b>   <b>LMB</b> dig   <b>RMB</b> drop   [1 dig  2 level]", _panel);
+
+            if (levelling)
+            {
+                SitePlan plan = tool.Site;
+                GUILayout.Label(string.Format("Area        <b>{0} x {0}</b> plots   [wheel]        level <b>{1:0.00} m</b>   {2}   [F {3}]",
+                    tool.BrushCells, tool.LevelMetres,
+                    tool.LevelLocked ? "<b>locked here</b>" : "follows your aim",
+                    tool.LevelLocked ? "release" : "lock"), _panel);
+
+                GUILayout.Label(plan.Level
+                    ? string.Format("Level       <b>all {0} plots</b> are level", plan.Plots)
+                    : string.Format("Level       <b>{0} of {1}</b> plots   dig <b>{2}</b> and fill <b>{3}</b> shovels to go",
+                                    plan.AtLevel, plan.Plots, plan.CutShovels, plan.FillShovels), _panel);
+            }
+
+            GUILayout.Label(string.Format("Soil        <b>{0:0.##}</b> shovels in hand   one shovel is {1:0.##} m over a plot, {2:0.##} m^3",
+                tool.SoilUnits / shovel, shovel * HeightGrid.MetresPerUnit, Scene.World.ShovelVolume), _panel);
+
+            GUILayout.Label(tool.HasTarget
+                ? string.Format("Aiming at   plot <b>{0}, {1}</b> at <b>{2:0.00} m</b>", tool.TargetVx, tool.TargetVz, tool.TargetVertexHeight)
+                : "Aiming at   <i>nothing within reach</i>", _panel);
+        }
+
         GUIStyle _bar;
 
         /// <summary>
@@ -222,7 +259,12 @@ namespace Terraform.Play
                 _bar.normal.textColor = new Color(0.86f, 0.89f, 0.93f);
             }
 
-            string keys = Scene.Tool.Doing == TerraformTool.Job.Terraform
+            string keys = Scene.Tool.Doing == TerraformTool.Job.Terraform && Scene.World.Shovels
+                ? (Scene.Tool.Tool == TerraformTool.SurfaceTool.Level
+                    ? "<b>LMB</b> level one shovel   <b>1</b> dig   <b>2</b> level   <b>wheel</b> area   <b>F</b> lock area   "
+                    : "<b>LMB</b> dig   <b>RMB</b> drop   <b>1</b> dig   <b>2</b> level   ") +
+                  "<b>Z</b> undo   <b>Tab</b> heights   <b>G</b> grid   <b>M</b> mine"
+                : Scene.Tool.Doing == TerraformTool.Job.Terraform
                 ? "<b>LMB</b> raise   <b>RMB</b> lower   <b>1</b> sculpt   <b>2</b> level   <b>wheel</b> size   <b>F</b> lock level   " +
                   "<b>Z</b> undo   <b>Tab</b> heights   <b>G</b> grid   <b>M</b> mine"
                 : "<b>LMB</b> dig   <b>T</b> selective   <b>-/=</b> bite   <b>C</b> column   " +
@@ -273,7 +315,7 @@ namespace Terraform.Play
                 {
                     if (!g.InBounds(vx, vz)) continue;
 
-                    Vector3 world = g.VertexWorld(vx, vz);
+                    Vector3 world = Scene.World.PlotWorld(vx, vz);
                     float dx = world.x - eye.x, dz = world.z - eye.z;
                     if (dx * dx + dz * dz > rangeSq) continue;
 

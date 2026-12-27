@@ -3,11 +3,17 @@
 Working notes for the terrain investigation. Updated as decisions land; nothing here is
 final until a measurement backs it.
 
-**Last updated:** 7 September 2026
+**Last updated:** 26 December 2026
 
 ---
 
 ## D1 — Groundworks stays as the interaction baseline
+
+**Superseded, 26 December 2026.** Playtesters preferred the Digger demo's surface shaping to
+editing grid points, and did not like its mining. The surface is now worked in plots, one shovel a
+click, and drawn as a smooth blend; see `terrain-spec.md`. The 1 m interaction scale stays. The older
+surface still runs with `-surfaceDetail 0` for comparison. Also changed: the rim of a mine opening is
+protected from shovels, where before a lip could be shovelled away.
 
 The terraforming in this prototype already covers what the smaller game needs. Nothing that
 follows replaces it. New backends are compared *against* it, using the same tasks, the same

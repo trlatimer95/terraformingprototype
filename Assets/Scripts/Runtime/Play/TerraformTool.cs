@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 using Terraform.Core;
 using Terraform.Simulation;
@@ -28,6 +29,18 @@ namespace Terraform.Play
         public static readonly int[] BrushSizes = { 1, 3, 5, 7, 9, 11 };
 
         public float Reach = 5f;
+
+        /// <summary>One click is one shovel at one plot, on the smooth surface.</summary>
+        public bool Shovels { get { return _world != null && _world.Shovels; } }
+
+        /// <summary>
+        /// Soil in hand, in height units of one plot: what digging gave less what dropping spent.
+        /// Counted, not enforced, until there is an inventory for it to come from.
+        /// </summary>
+        public int SoilUnits { get; private set; }
+
+        /// <summary>What the level site still needs. Refreshed by Aim.</summary>
+        public SitePlan Site { get; private set; }
 
         public Job Doing { get; private set; }
         public SurfaceTool Tool { get; private set; }
@@ -134,14 +147,17 @@ namespace Terraform.Play
             }
             if (InputCompat.SquarePressed) SquareToCells = !SquareToCells;
 
-            if (InputCompat.UndoPressed) ApplySurfaceEdit(_world.Undo());
+            if (InputCompat.UndoPressed) Undo();
 
             Aim();
 
             if (Doing == Job.Terraform)
             {
-                if (InputCompat.LeftPressed) Terraform(+1);
-                if (InputCompat.RightPressed) Terraform(-1);
+                // A shovel digs with the button that hits things and drops with the other, as the
+                // Digger demo had it. The older tool raised with the left button and still does.
+                int left = Shovels ? -1 : +1;
+                if (InputCompat.LeftPressed) Terraform(left);
+                if (InputCompat.RightPressed) Terraform(-left);
             }
             else if (InputCompat.LeftPressed) Mine();
         }
@@ -207,6 +223,12 @@ namespace Terraform.Play
             {
                 if (!LevelLocked) LevelRaw = _world.Grid.GetRaw(vx, vz);
 
+                if (Shovels)
+                {
+                    Site = _world.PlanSite(CurrentSite);
+                    return;
+                }
+
                 int cx0, cz0, cells;
                 LevelPad(out cx0, out cz0, out cells);
                 Plan = _world.PlanLevel(cx0, cz0, cells, cells, LevelRaw);
@@ -255,7 +277,50 @@ namespace Terraform.Play
 
             LevelRaw = _world.Grid.GetRaw(TargetVx, TargetVz);
             LevelLocked = true;
-            Note = string.Format("level locked at {0:0.00} m", LevelMetres);
+            _siteVx = TargetVx;
+            _siteVz = TargetVz;
+            Note = string.Format(Shovels ? "area and level locked at {0:0.00} m" : "level locked at {0:0.00} m", LevelMetres);
+        }
+
+        int _siteVx, _siteVz;
+
+        /// <summary>
+        /// The square of plots being levelled. Locked, it stays where it was locked, so a player can
+        /// walk around a site larger than their reach; otherwise it follows the aim.
+        /// </summary>
+        public LevelSite CurrentSite
+        {
+            get
+            {
+                int half = BrushRadius;
+                return new LevelSite
+                {
+                    X0 = (LevelLocked ? _siteVx : TargetVx) - half,
+                    Z0 = (LevelLocked ? _siteVz : TargetVz) - half,
+                    Size = BrushCells,
+                    TargetRaw = LevelLocked ? LevelRaw : _world.Grid.GetRaw(TargetVx, TargetVz),
+                };
+            }
+        }
+
+        void Undo()
+        {
+            SurfaceEdit edit = _world.Undo();
+            Note = edit.Applied ? "took back the last shovel" : edit.Refusal;
+            if (!edit.Applied) return;
+
+            SoilUnits -= edit.NetUnits;
+            CutFill += edit.Volume;
+            ApplySurfaceEdit(edit);
+        }
+
+        /// <summary>One click with a shovel: one plot, one shovel.</summary>
+        SurfaceEdit UseShovel(int direction)
+        {
+            if (Tool == SurfaceTool.Sculpt) return _world.Shovel(TargetVx, TargetVz, direction);
+
+            int vx, vz;
+            return _world.LevelOne(CurrentSite, _cam.transform.position, Reach, TargetVx, TargetVz, out vx, out vz);
         }
 
         /// <summary>The pad the level tool would work on: the brush, squared onto the cell aimed at.</summary>
@@ -277,7 +342,11 @@ namespace Terraform.Play
             if (!HasTarget) { Note = "nothing within reach"; return; }
 
             SurfaceEdit edit;
-            if (Tool == SurfaceTool.Sculpt)
+            if (Shovels)
+            {
+                edit = UseShovel(direction);
+            }
+            else if (Tool == SurfaceTool.Sculpt)
             {
                 edit = _world.SculptArea(TargetVx, TargetVz, BrushRadius, direction * StepUnits);
             }
@@ -301,10 +370,12 @@ namespace Terraform.Play
             LastMovedUnits = edit.MovedUnits;
             LastNetUnits = edit.NetUnits;
             CutFill += edit.Volume;
+            SoilUnits -= edit.NetUnits;
 
             if (edit.MovedUnits == 0) Note = "already level here";
 
             ApplySurfaceEdit(edit);
+            Aim();   // the readout counts what is left after this click, not before it
         }
 
         void ApplySurfaceEdit(SurfaceEdit edit)
@@ -315,7 +386,11 @@ namespace Terraform.Play
             _surface.Sync(edit.VertexMinX, edit.VertexMinZ, edit.VertexMaxX, edit.VertexMaxZ);
             SurfaceMs = (float)watch.Elapsed.TotalMilliseconds;
 
+            // A cut can take the last of a thin roof with it, so the bricks it reached are checked for
+            // new openings. Listed before the flush forgets them.
+            List<int> reached = _world.Hybrid.Dirty.Count > 0 ? new List<int>(_world.Hybrid.Dirty) : null;
             _dug.Flush();
+            if (reached != null) _dug.SyncHoles(reached);
         }
 
         void Mine()

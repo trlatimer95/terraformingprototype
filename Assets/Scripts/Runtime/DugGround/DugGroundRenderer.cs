@@ -261,7 +261,7 @@ namespace Terraform.View
             HeightGrid grid = _world.Grid;
             float x = grid.Origin.x + (tx + 0.5f) * tileMetres;
             float z = grid.Origin.z + (tz + 0.5f) * tileMetres;
-            var centre = new Vector3(x, VertexSurface.MetresAtWorld(grid, x, z), z);
+            var centre = new Vector3(x, _world.GroundMetresAt(x, z), z);
 
             float nearest;
             if (Viewers.Count == 0)

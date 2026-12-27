@@ -104,7 +104,7 @@ namespace Terraform.Play
             var views = new System.Collections.Generic.List<ViewPoint>();
             if (hasSpawn)
             {
-                float ground = VertexSurface.MetresAtWorld(_world.Grid, spawn.x, spawn.z);
+                float ground = _world.GroundMetresAt(spawn.x, spawn.z);
                 views.Add(new ViewPoint("spawn", spawn.x, ground + 1f, spawn.z, spawnYaw));
             }
 
@@ -135,7 +135,7 @@ namespace Terraform.Play
             if (_world.Hybrid.Spans.InBounds(cx, cz))
             {
                 int open = _world.Hybrid.Spans.OpenTopNear(cx, cz, SpanGrid.ToMm(view.At.y));
-                ground = open != int.MinValue ? SpanGrid.ToMetres(open) : VertexSurface.MetresAtWorld(_world.Grid, view.At.x, view.At.z);
+                ground = open != int.MinValue ? SpanGrid.ToMetres(open) : _world.GroundMetresAt(view.At.x, view.At.z);
             }
 
             Teleport(new Vector3(view.At.x, ground + 0.4f, view.At.z), Quaternion.Euler(0f, view.Yaw, 0f));
@@ -149,7 +149,7 @@ namespace Terraform.Play
             _deposit = (_deposit + 1) % _world.Deposits.Count;
             OreField.Found d = _world.Deposits[_deposit];
 
-            float surface = VertexSurface.MetresAtWorld(_world.Grid, d.X, d.Z);
+            float surface = _world.GroundMetresAt(d.X, d.Z);
             Teleport(new Vector3(d.X, surface + 1f, d.Z), Player.transform.rotation);
 
             // Deposits are measured from the rock head, so add the soil: how far down from where I stand.

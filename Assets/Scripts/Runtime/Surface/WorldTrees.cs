@@ -136,7 +136,7 @@ namespace Terraform.View
                 Vector3 origin = tile.transform.position;
                 Vector3 size = tile.Terrain.terrainData.size;
 
-                float ground = VertexSurface.MetresAtWorld(grid, t.X, t.Z);
+                float ground = surface.Ground.MetresAt((t.X - grid.Origin.x) / grid.CellSize, (t.Z - grid.Origin.z) / grid.CellSize);
                 perTile[tile].Add(new TreeInstance
                 {
                     position = new Vector3((t.X - origin.x) / size.x, (ground - origin.y) / size.y, (t.Z - origin.z) / size.z),

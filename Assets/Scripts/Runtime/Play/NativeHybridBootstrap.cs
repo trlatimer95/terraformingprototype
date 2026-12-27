@@ -43,6 +43,13 @@ namespace Terraform.Play
         public static readonly float[] ColumnSizes = { 1f, 0.5f, 0.25f };
 
         /// <summary>
+        /// How finely the smooth shovel surface is drawn, in samples per cell: 4, 2, or 0 for the
+        /// older grid-point surface and tools, kept so the two can be compared. Below zero chooses
+        /// by world size. -surfaceDetail N on the command line.
+        /// </summary>
+        [System.NonSerialized] public int SurfaceDetail = -1;
+
+        /// <summary>
         /// Runtime toggles are NonSerialized on purpose: Unity writes a public field into the scene
         /// the moment a component is added, so a default changed in code would leave an existing
         /// scene running whatever it was first given. That has cost this project three debugging rounds.
@@ -195,7 +202,7 @@ namespace Terraform.Play
             // Muted: the grid is there to be read past, not looked at.
             // One material carrying vertex colours: the grid shades itself by how far each point
             // stands from the height in focus, so a glance says what is level and what is not.
-            _markers.Initialise(_grid, MaterialLibrary.Build("grid", MaterialLibrary.GridLines, MaterialLibrary.GridLineShaders));
+            _markers.Initialise(_grid, World.Hybrid.Ground, World.Shovels, MaterialLibrary.Build("grid", MaterialLibrary.GridLines, MaterialLibrary.GridLineShaders));
 
             gameObject.AddComponent<NativeHybridHud>().Scene = this;
             _menu = gameObject.AddComponent<PauseMenu>();
@@ -250,6 +257,10 @@ namespace Terraform.Play
                 else if (float.TryParse(args[seaArg + 1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out sea)) SeaLevelOverride = sea;
             }
 
+            int detailArg = System.Array.IndexOf(args, "-surfaceDetail");
+            int detail;
+            if (detailArg >= 0 && detailArg + 1 < args.Length && int.TryParse(args[detailArg + 1], out detail)) SurfaceDetail = Mathf.Max(0, detail);
+
             int tilesArg = System.Array.IndexOf(args, "-terrainTiles");
             int tiles;
             if (tilesArg >= 0 && tilesArg + 1 < args.Length && int.TryParse(args[tilesArg + 1], out tiles) && tiles > 0)
@@ -273,6 +284,8 @@ namespace Terraform.Play
                 _grid = new HeightGrid(cells, cells, CellSize, origin, StartHeight);
             }
 
+            ChooseSurfaceDetail();
+
             if (!TiledTerrainView.SupportsGrid(_grid, TerrainTilesPerSide))
             {
                 Debug.LogErrorFormat("[NativeHybrid] {0} cells cannot make {1} x {1} terrain tiles: each must be a power of two of 32 or more.",
@@ -291,7 +304,7 @@ namespace Terraform.Play
             root.transform.SetParent(transform, false);
 
             TerrainView = root.AddComponent<TiledTerrainView>();
-            TerrainView.Initialise(_grid, TerrainHeightRange, GroundColour, TerrainTilesPerSide);
+            TerrainView.Initialise(_grid, TerrainHeightRange, GroundColour, TerrainTilesPerSide, TerrainWorld.GroundFor(_grid, SurfaceDetail));
 
             _dressing = new SurfaceDressing(TerrainView, _grid, _spanMaterials);
             if (Imported && TerrainView.Valid)
@@ -336,6 +349,25 @@ namespace Terraform.Play
             Debug.LogFormat("[NativeHybrid] ground from {0}: heights {1} ms, surface total {2} ms",
                             _bake != null ? "baked world '" + _bake.name + "'" : "live sampling", groundMs, watch.ElapsedMilliseconds);
         }
+
+        /// <summary>
+        /// Settle how finely the surface is drawn, and never store underground columns coarser than
+        /// that: a column's edge is straight, so one spanning two samples would leave a crack where
+        /// the ground between them bends.
+        /// </summary>
+        void ChooseSurfaceDetail()
+        {
+            if (SurfaceDetail < 0) SurfaceDetail = WorldMetres <= 1024f ? 4 : 2;
+            if (SurfaceDetail > 0) SurfaceDetail = SurfaceDetail >= 4 ? 4 : SurfaceDetail >= 2 ? 2 : 1;
+
+            // Unity Terrain stops at 4097 samples across.
+            while (SurfaceDetail > 1 && _grid.CellsX / TerrainTilesPerSide * SurfaceDetail > 4096) SurfaceDetail /= 2;
+
+            ColumnSizeIndex = Mathf.Max(ColumnSizeIndex, CoarsestColumnIndex);
+        }
+
+        /// <summary>The coarsest entry of ColumnSizes that still meets the surface exactly.</summary>
+        int CoarsestColumnIndex { get { return SurfaceDetail >= 4 ? 2 : SurfaceDetail == 2 ? 1 : 0; } }
 
         /// <summary>
         /// The baked world named in BakedWorld, if there is one: heights straight into the grid, and the
@@ -415,6 +447,8 @@ namespace Terraform.Play
             {
                 CellSize = CellSize,
                 ColumnSize = ColumnSize,
+                SurfaceDetail = SurfaceDetail,
+                CeilingMetres = TerrainHeightRange,
                 BrickMetres = BrickMetres,
                 FloorMetres = FloorMetres,
                 MaxSlope = MaxSlope,
@@ -553,7 +587,7 @@ namespace Terraform.Play
 
             if (InputCompat.SpanResolutionPressed)
             {
-                ColumnSizeIndex = (ColumnSizeIndex + 1) % ColumnSizes.Length;
+                ColumnSizeIndex = ColumnSizeIndex + 1 < ColumnSizes.Length ? ColumnSizeIndex + 1 : CoarsestColumnIndex;
                 BuildUnderground();
                 Rig.GoTo(0);
             }
@@ -578,7 +612,14 @@ namespace Terraform.Play
 
                     // The highlight is whatever this click would write: the brush's square of
                     // vertices, or the pad's corners.
-                    if (Tool.Tool == TerraformTool.SurfaceTool.Level)
+                    if (World.Shovels)
+                    {
+                        // The one plot a click works, or every plot of the area being levelled.
+                        LevelSite site = Tool.CurrentSite;
+                        if (Tool.Tool == TerraformTool.SurfaceTool.Level) _markers.SetFootprint(site.X0, site.Z0, site.Size, site.Size);
+                        else _markers.SetFootprint(Tool.TargetVx, Tool.TargetVz, 1, 1);
+                    }
+                    else if (Tool.Tool == TerraformTool.SurfaceTool.Level)
                     {
                         int cx0, cz0, cells;
                         Tool.LevelPad(out cx0, out cz0, out cells);

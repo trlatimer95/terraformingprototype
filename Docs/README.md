@@ -24,3 +24,10 @@ up when a demo zip is assembled.
 The renderer is headless Chrome rather than a Markdown-to-PDF tool: the pages use real
 layout — SVG diagrams, tables, print-specific page-break rules — and the browser is the
 only thing that agrees with what the artifact shows.
+
+## Working documents
+
+| File | What it is |
+| --- | --- |
+| `terrain-spec.md` | The plan of record for shovels, mines, materials, saving and networking |
+| `decisions.md` | Why earlier choices were made, in order |
