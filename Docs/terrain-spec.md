@@ -267,6 +267,9 @@ A repeated request number returns the first result and does nothing else.
 
 ## 9. Targets
 
+The goal is now **100 players**. [server-test-plan.md](server-test-plan.md) sets the limits for that and
+replaces this table where they differ.
+
 Per server, 30 updates a second, 4 km world, 30 players *(tune)*:
 
 | Measure | Target |

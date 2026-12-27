@@ -30,4 +30,5 @@ only thing that agrees with what the artifact shows.
 | File | What it is |
 | --- | --- |
 | `terrain-spec.md` | The plan of record for shovels, mines, materials, saving and networking |
+| `server-test-plan.md` | How we prove the ground works with 100 players on a dedicated server |
 | `decisions.md` | Why earlier choices were made, in order |
