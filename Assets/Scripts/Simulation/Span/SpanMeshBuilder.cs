@@ -71,8 +71,29 @@ namespace Terraform.Span
         bool DrawSurfaceCap(int cx, int cz);
     }
 
+    /// <summary>
+    /// What a cut face looks like, asked of whoever knows what the ground holds. A span is one layer
+    /// for metres on end; what is in it changes block by block, so walls are split at the blocks.
+    /// </summary>
+    public interface IBlockSkin
+    {
+        /// <summary>Height of a block. Walls change look only at multiples of it.</summary>
+        int StepMm { get; }
+
+        /// <summary>The slot to draw a face in, for a column, a height inside the ground, and its layer.</summary>
+        byte SlotAt(int colX, int colZ, int mm, byte material);
+    }
+
     public static class SpanMeshBuilder
     {
+        /// <summary>Set to show what blocks hold on cut faces. Null draws each layer as itself.</summary>
+        public static IBlockSkin Skin;
+
+        static byte Look(int cx, int cz, int mm, byte material)
+        {
+            return Skin == null ? material : Skin.SlotAt(cx, cz, mm, material);
+        }
+
         public static bool Smooth = true;
 
         /// <summary>
@@ -137,7 +158,7 @@ namespace Terraform.Span
             if (ax >= az) return new Vector2(wz, wy);               // walls facing x
             return new Vector2(wx, wy);                             // walls facing z
         }
-        static readonly List<int>[] Tris = new List<int>[SpanMaterials.Count];
+        static readonly List<int>[] Tris = new List<int>[SpanMaterials.Slots];
 
         /// <summary>Remnants of one span after a neighbour's solid is subtracted from it.</summary>
         static readonly List<Vector2Int> Exposed = new List<Vector2Int>(8);
@@ -227,7 +248,7 @@ namespace Terraform.Span
                             }
                             else
                             {
-                                Cap(wx, wz, size, y00, y10, y11, y01, s.Material, true, swap);
+                                Cap(wx, wz, size, y00, y10, y11, y01, Look(cx, cz, s.TopMm - 1, s.Material), true, swap);
                             }
                         }
 
@@ -248,7 +269,7 @@ namespace Terraform.Span
                             b01 = CornerBottom(grid, cx, cz, 0, 1, s.BottomMm, localOrigin.y);
                         }
 
-                        if (openBelow) Cap(wx, wz, size, b00, b10, b11, b01, s.Material, false);
+                        if (openBelow) Cap(wx, wz, size, b00, b10, b11, b01, Look(cx, cz, s.BottomMm, s.Material), false);
 
                         for (int d = 0; d < 4; d++)
                             Sides(grid, cx, cz, d, s, wx, wz, size, localOrigin.y,
@@ -627,8 +648,41 @@ namespace Terraform.Span
                 var c = new Vector3(p1.x, botB, p1.y);
                 var d = new Vector3(p0.x, botA, p0.y);
 
-                Quad(a, b, c, d, outward, s.Material);
+                if (Skin == null) Quad(a, b, c, d, outward, s.Material);
+                else Wall(a, b, c, d, outward, s.Material, cx, cz, localY);
             }
+        }
+
+        /// <summary>
+        /// A wall in pieces, one for each run of blocks that look alike. Cuts are level and only made
+        /// clear of both slanted ends, so the pieces fill exactly the quad they replace.
+        /// </summary>
+        static void Wall(Vector3 a, Vector3 b, Vector3 c, Vector3 d, Vector3 outward, byte material,
+                         int cx, int cz, float localY)
+        {
+            float low = Mathf.Max(c.y, d.y) + localY, high = Mathf.Min(a.y, b.y) + localY;
+            float step = SpanGrid.ToMetres(Skin.StepMm);
+            const float clear = 0.02f;
+
+            float next = Mathf.Ceil((low + clear) / step) * step;
+            float middle = (low + (next < high - clear ? next : high)) * 0.5f;
+            byte slot = Look(cx, cz, SpanGrid.ToMm(middle), material);
+
+            for (; next < high - clear; next += step)
+            {
+                float upper = Mathf.Min(next + step, high);
+                byte above = Look(cx, cz, SpanGrid.ToMm((next + upper) * 0.5f), material);
+                if (above == slot) continue;
+
+                var cutA = new Vector3(a.x, next - localY, a.z);
+                var cutB = new Vector3(b.x, next - localY, b.z);
+                Quad(cutA, cutB, c, d, outward, slot);
+                d = cutA;
+                c = cutB;
+                slot = above;
+            }
+
+            Quad(a, b, c, d, outward, slot);
         }
 
         /// <summary>[bottom,top) minus every solid interval the neighbouring column holds.</summary>

@@ -4,6 +4,7 @@ using UnityEngine;
 using Terraform.Core;
 using Terraform.Play;
 using Terraform.Simulation;
+using Terraform.Span;
 
 namespace Terraform.Diagnostics
 {
@@ -62,7 +63,14 @@ namespace Terraform.Diagnostics
 
             if (_scene.World.Shovels)
             {
-                yield return Shovelling();
+                bool swingsOnly = System.Array.IndexOf(args, "-swingsOnly") >= 0;
+                if (!swingsOnly)
+                {
+                    yield return Shovelling();
+                    yield return Veins();
+                }
+                yield return VeinJumps();
+                yield return Swings();
             }
             else
             {
@@ -204,6 +212,209 @@ namespace Terraform.Diagnostics
         void AimAt(TerraformTool tool, Vector3 eye, int vx, int vz, int direction)
         {
             tool.ScriptedTerraform(eye, (_scene.World.PlotWorld(vx, vz) - eye).normalized, direction);
+        }
+
+        // ---- veins --------------------------------------------------------------------------
+
+        /// <summary>
+        /// Open a short gallery along one vein of each ore, look at its walls with and without the
+        /// ore view, then take one swing with the real pick and check it yields what the block held.
+        /// </summary>
+        IEnumerator Veins()
+        {
+            TerrainWorld world = _scene.World;
+            TerraformTool tool = _scene.Tool;
+            _scene.ShowPanel = true;
+            tool.SetJob(TerraformTool.Job.Mine);
+
+            var lamp = new GameObject("Shots Lamp").AddComponent<Light>();
+            lamp.type = LightType.Point;
+            lamp.range = 14f;
+            lamp.intensity = 2f;
+
+            for (byte ore = SpanMaterials.FirstOre; ore <= SpanMaterials.LastOre; ore++)
+            {
+                string name = SpanMaterials.Names[ore].ToLowerInvariant();
+                int pick = -1;
+                for (int i = 0; i < world.Deposits.Count && pick < 0; i++)
+                    if (world.Deposits[i].Material == ore && world.Deposits[i].Depth > 1f) pick = i;
+                if (pick < 0) { Say("no {0} vein deep enough to walk into", name); continue; }
+
+                OreField.Found d = world.Deposits[pick];
+                float sin = Mathf.Sin(d.Heading * Mathf.Deg2Rad), cos = Mathf.Cos(d.Heading * Mathf.Deg2Rad);
+                Vector3 along = Mathf.Abs(sin) > Mathf.Abs(cos) ? new Vector3(Mathf.Sign(sin), 0f, 0f) : new Vector3(0f, 0f, Mathf.Sign(cos));
+                Vector3 side = new Vector3(along.z, 0f, along.x);
+
+                int cx = Mathf.FloorToInt((d.X - _scene.Grid.Origin.x) / world.CellSize), cz = Mathf.FloorToInt((d.Z - _scene.Grid.Origin.z) / world.CellSize);
+                float floor = Mathf.Round(SpanGrid.ToMetres(world.Hybrid.RockHeadMm(cx, cz)) - d.Depth - 1f);
+                var mouth = new Vector3(_scene.Grid.Origin.x + cx + 0.5f, floor, _scene.Grid.Origin.z + cz + 0.5f);
+
+                // Two wide and two high, from the edge of the vein to four metres into it.
+                for (int step = -4; step < 4; step++)
+                    for (int wide = 0; wide < 2; wide++)
+                        for (int high = 0; high < 2; high++)
+                        {
+                            DigResult dug = world.Mine(mouth + along * step + side * wide + Vector3.up * (high + 0.5f), 1f, 1f, false, false);
+                            _scene.DugGround.SyncHoles(dug.TouchedBricks);
+                        }
+                _scene.DugGround.Flush();
+
+                Vector3 eye = mouth - along * 3.8f + side * 0.5f + Vector3.up * 1.4f, face = mouth + along * 5f + side * 0.5f + Vector3.up * 0.8f;
+                Look(eye, face);
+                lamp.transform.position = eye + along;
+                tool.ScriptedAim(eye, (face - eye).normalized);
+                for (int i = 0; i < 3; i++) yield return null;
+                _scene.ShowPanel = false;
+                yield return Shot("v-" + name + "-walls");
+                _scene.ShowPanel = true;
+
+                _scene.ShowHeatmap = true;
+                for (int i = 0; i < 3; i++) yield return null;
+                Say("{0}: {1} ore blocks shown", name, _scene.Heatmap.Shown);
+                Check("the ore view shows the vein", _scene.Heatmap.Shown > 10 && _scene.Heatmap.GetComponent<Renderer>().isVisible);
+                yield return Shot("v-" + name + "-view");
+
+                // One real swing at the end of the gallery, on a whole metre: two whole blocks.
+                Vector3 stand = mouth + along * 2f + Vector3.up * 0.5f;
+                int[] ground = Held(world, mouth + along * 4f), had = new int[SpanMaterials.Solids];
+                for (int m = 0; m < had.Length; m++) had[m] = tool.Pack[m];
+                yield return new WaitForFixedUpdate();
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                string note = tool.ScriptedMine(stand, along);
+                Say("{0}: {1} in {2:0.0} ms", name, note, watch.Elapsed.TotalMilliseconds);
+
+                int[] left = Held(world, mouth + along * 4f);
+                bool same = true;
+                int gained = 0;
+                for (int m = 0; m < had.Length; m++) { same &= ground[m] - left[m] == tool.Pack[m] - had[m]; gained += tool.Pack[m] - had[m]; }
+                Check("a swing gave the pack exactly what the ground lost", same && gained > 0);
+
+                _scene.ShowHeatmap = false;
+                yield return null;
+            }
+            Destroy(lamp.gameObject);
+        }
+
+        /// <summary>
+        /// Jump from vein to vein as O does, let the player land, and dig at their feet from wherever
+        /// they are really standing: the one path the other scripts skip, because they place the eye.
+        /// </summary>
+        IEnumerator VeinJumps()
+        {
+            TerraformTool tool = _scene.Tool;
+            tool.SetJob(TerraformTool.Job.Mine);
+            tool.BiteSizeIndex = 0;
+            _scene.Rig.Hold = false;
+            _scene.HoldPlayer = false;
+            _scene.Cam.transform.localPosition = Vector3.zero;   // earlier scenes carried it off the player's head
+
+            int swings = 0, none = 0;
+            for (int jump = -1; jump < 8; jump++)
+            {
+                string where = jump < 0 ? "spawn" : _scene.Rig.GoToNextDeposit();
+                for (int i = 0; i < 90; i++) yield return null;
+
+                Transform player = _scene.Rig.Player.transform;
+                int hits = 0;
+                string first = null;
+                for (int n = 0; n < 12; n++)
+                {
+                    Vector3 eye = _scene.Cam.transform.position;
+                    Vector3 look = Quaternion.Euler(35f + (n % 4) * 12f, n * 30f, 0f) * Vector3.forward;
+                    RaycastHit hit;
+                    string struck = Physics.Raycast(new Ray(eye, look), out hit, 30f)
+                        ? string.Format("{0} at {1:0.00} m, y {2:0.00}", hit.collider.name, hit.distance, hit.point.y) : "nothing";
+
+                    int before = tool.Pack.Total;
+                    string note = tool.ScriptedMine(eye, look);
+                    swings++;
+                    if (tool.Pack.Total > before) hits++;
+                    else { none++; if (first == null) first = note + "; ray struck " + struck; }
+                    for (int i = 0; i < 5; i++) yield return null;
+                }
+                Vector3 p = player.position;
+                Say("jump {0}: {1}/12 swings took ground; player {2} eye y {3:0.00} ground {4:0.00}; {5}{6}", jump, hits, p, _scene.Cam.transform.position.y,
+                    _scene.World.GroundMetresAt(p.x, p.z), where, first == null ? "" : "\n     first miss: " + first);
+            }
+            Check("every swing after a jump takes ground", none == 0);
+            _scene.Rig.Hold = true;
+        }
+
+        /// <summary>
+        /// Mine as a player does, from inside a tunnel and from the grass, at whatever happens to be
+        /// under the crosshair, and count the swings that did not take the ground being looked at.
+        /// </summary>
+        IEnumerator Swings()
+        {
+            TerrainWorld world = _scene.World;
+            TerraformTool tool = _scene.Tool;
+            tool.SetJob(TerraformTool.Job.Mine);
+            var random = new System.Random(11);
+            int px, pz;
+            if (!FindSlope(_scene.Grid, out px, out pz)) yield break;
+
+            int total = 0, missed = 0, slivers = 0;
+            for (int bite = 0; bite < TerraformTool.BiteSizes.Length; bite++)
+            {
+                tool.BiteSizeIndex = bite;
+                float size = TerraformTool.BiteSizes[bite];
+
+                for (int round = 0; round < 2; round++)
+                {
+                    bool inside = round == 0;
+                    Vector3 stand = world.PlotWorld(px + 12 + bite * 14, pz + round * 14) + new Vector3(0.5f, 0f, 0.5f);
+                    if (inside)
+                    {
+                        // A room two metres square and high, well under the grass.
+                        stand.y -= 6f;
+                        for (int k = 0; k < 2; k++) for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++)
+                            _scene.DugGround.SyncHoles(world.Mine(stand + new Vector3(i, k + 0.5f, j), 1f, 1f, false, false).TouchedBricks);
+                        _scene.DugGround.Flush();
+                        yield return new WaitForFixedUpdate();
+                    }
+
+                    Vector3 eye = stand + new Vector3(0.5f, 1.6f, 0.5f);
+                    int swings = 0, none = 0, thin = 0, far = 0;
+                    for (int n = 0; n < 60; n++)
+                    {
+                        float yaw = (float)random.NextDouble() * 360f, pitch = inside ? -30f + (float)random.NextDouble() * 90f : 25f + (float)random.NextDouble() * 60f;
+                        Vector3 look = Quaternion.Euler(pitch, yaw, 0f) * Vector3.forward;
+
+                        tool.ScriptedAim(eye, look);
+                        if (!tool.HasTarget) { far++; continue; }
+                        Vector3 aimed = tool.TargetInside;
+
+                        int before = tool.Pack.Total;
+                        string note = tool.ScriptedMine(eye, look);
+                        int got = tool.Pack.Total - before;
+                        swings++;
+
+                        float whole = (tool.SquareToCells ? 1f : size * size) * size * 40f;
+                        if (got == 0) { none++; if (none <= 3) Say("  missed: bite {0} {1} yaw {2:0} pitch {3:0} aimed {4} [{5}]", size, inside ? "tunnel" : "grass", yaw, pitch, aimed, note); }
+                        else if (got < whole * 0.25f) thin++;
+                        yield return null;
+                    }
+                    Say("swings: bite {0} from the {1}: {2} swung, {3} got nothing, {4} got under a quarter, {5} out of reach", size, inside ? "tunnel" : "grass", swings, none, thin, far);
+                    total += swings; missed += none; slivers += thin;
+                }
+            }
+            tool.BiteSizeIndex = 0;
+            Say("swings: {0} in all, {1} got nothing, {2} got under a quarter", total, missed, slivers);
+            Check("every swing at ground within reach takes some", missed == 0);
+        }
+
+        /// <summary>Everything in the ground for a few metres around a point, by material.</summary>
+        static int[] Held(TerrainWorld world, Vector3 at)
+        {
+            var units = new int[SpanMaterials.Solids];
+            for (int z = -3; z <= 3; z++)
+                for (int x = -3; x <= 3; x++)
+                    for (int y = -8; y <= 8; y++)
+                    {
+                        BlockMix mix = world.BlockAt(at + new Vector3(x, y * 0.5f + 0.25f, z));
+                        for (int m = 0; m < units.Length; m++) units[m] += mix[m];
+                    }
+            return units;
         }
 
         // ---- the level tool ---------------------------------------------------------------

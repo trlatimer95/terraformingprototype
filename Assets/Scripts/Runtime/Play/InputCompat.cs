@@ -95,6 +95,7 @@ namespace Terraform.Play
         public static bool SquarePressed { get { return Down(Key.K); } }
         public static bool LevelLockPressed { get { return Down(Key.F); } }
         public static bool DepositPressed { get { return Down(Key.O); } }
+        public static bool HeatmapPressed { get { return Down(Key.B); } }
         public static bool PanelPressed { get { return Down(Key.F1); } }
 
 #elif ENABLE_LEGACY_INPUT_MANAGER
@@ -157,6 +158,7 @@ namespace Terraform.Play
         public static bool SquarePressed { get { return Input.GetKeyDown(KeyCode.K); } }
         public static bool LevelLockPressed { get { return Input.GetKeyDown(KeyCode.F); } }
         public static bool DepositPressed { get { return Input.GetKeyDown(KeyCode.O); } }
+        public static bool HeatmapPressed { get { return Input.GetKeyDown(KeyCode.B); } }
         public static bool PanelPressed { get { return Input.GetKeyDown(KeyCode.F1); } }
 
 #else

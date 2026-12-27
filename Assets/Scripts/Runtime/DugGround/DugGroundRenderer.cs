@@ -79,11 +79,14 @@ namespace Terraform.View
             _surface = surface;
             _materials = materials;
             SpanMeshBuilder.Surface = world.Hybrid;
+            SpanMeshBuilder.Skin = world.Hybrid.Blocks;
         }
 
         void OnDestroy()
         {
-            if (_world != null && SpanMeshBuilder.Surface == _world.Hybrid) SpanMeshBuilder.Surface = null;
+            if (_world == null || SpanMeshBuilder.Surface != _world.Hybrid) return;
+            SpanMeshBuilder.Surface = null;
+            SpanMeshBuilder.Skin = null;
         }
 
         // ---- building ------------------------------------------------------------------------

@@ -284,17 +284,26 @@ namespace Terraform.View
         {
             if (rock == null || !HasGraphics) return;
 
+            // Flecks, plenty, and a seam: about what a wall should show at 5, 25 and 60 per cent.
+            float[] amounts = { 0.10f, 0.38f, 1f };
+
             for (byte m = SpanMaterials.FirstOre; m <= SpanMaterials.LastOre; m++)
             {
-                if (m >= _spanMaterials.Length || _spanMaterials[m] == null) continue;
+                for (int band = 1; band <= amounts.Length; band++)
+                {
+                    int slot = SpanMaterials.OreSlot(band, m);
+                    if (slot >= _spanMaterials.Length || _spanMaterials[slot] == null) continue;
 
-                Texture2D tex = OreTextures.Build(rock, m);
-                if (tex == null) continue;
+                    Texture2D tex = OreTextures.Build(rock, m, amounts[band - 1]);
+                    if (tex == null) continue;
 
-                _oreTextures.Add(tex);
+                    _oreTextures.Add(tex);
 
-                // White: the mineral is in the texture now, and tinting would wash it out.
-                SetTexture(_spanMaterials[m], tex, scale, Vector2.zero, Color.white);
+                    // Lightly tinted as the rock around it is, or a vein's edge would show as a change
+                    // of rock rather than as ore appearing in it. A seam keeps its own colour.
+                    Color tint = Color.Lerp(Color.white, SpanMaterials.Colours[SpanMaterials.Rock], band == 3 ? 0f : 0.45f);
+                    SetTexture(_spanMaterials[slot], tex, scale, Vector2.zero, tint);
+                }
             }
 
             Debug.LogFormat("[SurfaceDressing] generated {0} ore textures from '{1}'", _oreTextures.Count, rock.name);

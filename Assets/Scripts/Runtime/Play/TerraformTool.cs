@@ -39,6 +39,15 @@ namespace Terraform.Play
         /// </summary>
         public int SoilUnits { get; private set; }
 
+        /// <summary>What digging and mining have brought in, less what has been dropped.</summary>
+        public readonly MaterialPack Pack = new MaterialPack();
+
+        /// <summary>The ground just inside the surface aimed at, for reading what is in it.</summary>
+        public Vector3 TargetInside { get; private set; }
+
+        /// <summary>Counts every edit that changed the ground, so a view of it knows when it is stale.</summary>
+        public int Edits { get; private set; }
+
         /// <summary>What the level site still needs. Refreshed by Aim.</summary>
         public SitePlan Site { get; private set; }
 
@@ -170,6 +179,9 @@ namespace Terraform.Play
             AimFrom(eye, forward);
         }
 
+        /// <summary>Take up the shovel or the pick, as M does.</summary>
+        public void SetJob(Job job) { Doing = job; }
+
         /// <summary>Terraform as a click would, aimed from a given eye. Returns the note the HUD would show.</summary>
         public string ScriptedTerraform(Vector3 eye, Vector3 forward, int direction)
         {
@@ -211,6 +223,7 @@ namespace Terraform.Play
             if (!_world.Grid.WorldToNearestVertex(hit.point, out vx, out vz)) return;
 
             HasTarget = true;
+            TargetInside = SolidAt(hit, ray.direction);
             TargetCx = cx;
             TargetCz = cz;
             TargetVx = vx;
@@ -247,12 +260,34 @@ namespace Terraform.Play
         /// </summary>
         bool CastWithinReach(Ray ray, out RaycastHit hit)
         {
+            // The player's own capsule is on the Ignore Raycast layer, which these leave out by default.
             float range = Reach * 3f;
             if (!Physics.Raycast(ray, out hit, range) && !Physics.SphereCast(ray, SeamTolerance, out hit, range)) return false;
 
             Vector3 offset = hit.point - ray.origin;
             float across = new Vector2(offset.x, offset.z).magnitude;
             return across <= Reach && offset.y >= -(Reach + 2f) && offset.y <= Reach;
+        }
+
+        /// <summary>
+        /// The first real ground behind what was hit, which is what a swing takes.
+        ///
+        /// Not the hit point itself: dug floors and ceilings are drawn smoothed, so what is hit can be
+        /// a hand's width off the ground it stands for. And not a fixed distance past it: near a
+        /// corner that lands in the next cell over, which may already be dug.
+        /// </summary>
+        Vector3 SolidAt(RaycastHit hit, Vector3 direction)
+        {
+            const float step = 0.02f, furthest = 1f;
+            Vector3 first = hit.point + direction * step;
+            if (_surface.OwnsCollider(hit.collider)) return first;
+
+            for (float t = step; t <= furthest; t += step)
+            {
+                Vector3 p = hit.point + direction * t;
+                if (_world.SolidAt(p)) return p;
+            }
+            return first;
         }
 
         /// <summary>Two centimetres: wide enough to catch a seam, too thin to shift where anyone is aiming.</summary>
@@ -305,7 +340,7 @@ namespace Terraform.Play
 
         void Undo()
         {
-            SurfaceEdit edit = _world.Undo();
+            SurfaceEdit edit = _world.Undo(Pack);
             Note = edit.Applied ? "took back the last shovel" : edit.Refusal;
             if (!edit.Applied) return;
 
@@ -317,10 +352,10 @@ namespace Terraform.Play
         /// <summary>One click with a shovel: one plot, one shovel.</summary>
         SurfaceEdit UseShovel(int direction)
         {
-            if (Tool == SurfaceTool.Sculpt) return _world.Shovel(TargetVx, TargetVz, direction);
+            if (Tool == SurfaceTool.Sculpt) return _world.Shovel(TargetVx, TargetVz, direction, Pack);
 
             int vx, vz;
-            return _world.LevelOne(CurrentSite, _cam.transform.position, Reach, TargetVx, TargetVz, out vx, out vz);
+            return _world.LevelOne(CurrentSite, _cam.transform.position, Reach, TargetVx, TargetVz, out vx, out vz, Pack);
         }
 
         /// <summary>The pad the level tool would work on: the brush, squared onto the cell aimed at.</summary>
@@ -373,6 +408,7 @@ namespace Terraform.Play
             SoilUnits -= edit.NetUnits;
 
             if (edit.MovedUnits == 0) Note = "already level here";
+            else if (Shovels) Note = (edit.NetUnits < 0 ? "dug " : "dropped ") + edit.Material;
 
             ApplySurfaceEdit(edit);
             Aim();   // the readout counts what is left after this click, not before it
@@ -382,6 +418,7 @@ namespace Terraform.Play
         {
             if (!edit.Applied) return;
 
+            Edits++;
             var watch = System.Diagnostics.Stopwatch.StartNew();
             _surface.Sync(edit.VertexMinX, edit.VertexMinZ, edit.VertexMaxX, edit.VertexMaxZ);
             SurfaceMs = (float)watch.Elapsed.TotalMilliseconds;
@@ -403,13 +440,14 @@ namespace Terraform.Play
             if (!CastWithinReach(ray, out hit)) { Note = "nothing within reach"; return; }
 
             float bite = BiteSize;
-            Vector3 at = hit.point + ray.direction * (bite * 0.35f);
+            Vector3 aimed = SolidAt(hit, ray.direction);
+            Vector3 at = aimed + ray.direction * (bite * 0.35f);
             float footprint = bite;
 
             if (SquareToCells)
             {
                 int scx, scz;
-                if (_world.InteractionCellAt(at, out scx, out scz))
+                if (_world.InteractionCellAt(aimed, out scx, out scz))
                 {
                     at.x = _world.Grid.Origin.x + (scx + 0.5f) * _world.CellSize;
                     at.z = _world.Grid.Origin.z + (scz + 0.5f) * _world.CellSize;
@@ -420,8 +458,9 @@ namespace Terraform.Play
             // A swing that hit the terrain came from above; one that hit a brick is already underground.
             bool fromSurface = _surface.OwnsCollider(hit.collider);
 
-            DigResult dig = _world.Mine(at, footprint, bite, Selective, fromSurface);
+            DigResult dig = _world.Mine(at, footprint, bite, Selective, fromSurface, Pack, aimed);
             Note = dig.Note;
+            Edits++;
 
             _dug.Flush();
 

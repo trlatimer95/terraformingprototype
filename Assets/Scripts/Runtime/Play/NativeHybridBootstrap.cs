@@ -467,6 +467,14 @@ namespace Terraform.Play
             DugGround = dugGo.AddComponent<DugGroundRenderer>();
             DugGround.Initialise(World, TerrainView, _spanMaterials);
 
+            if (Heatmap == null)
+            {
+                var heatGo = new GameObject("Ore Heatmap");
+                heatGo.transform.SetParent(transform, true);   // its cubes are placed in the world, and this object may not be at its origin
+                Heatmap = heatGo.AddComponent<OreHeatmap>();
+            }
+            Heatmap.Initialise(World);
+
             // Sited either way: the viewpoints need somewhere to stand, and the fallback ore body
             // is placed relative to it.
             var watch = System.Diagnostics.Stopwatch.StartNew();
@@ -598,6 +606,7 @@ namespace Terraform.Play
                 DugGround.RebuildAll();
             }
 
+            if (InputCompat.HeatmapPressed) ShowHeatmap = !ShowHeatmap;
             if (InputCompat.DepositPressed) Tool.SetNote(Rig.GoToNextDeposit());
 
             if (_markers != null)
@@ -643,7 +652,16 @@ namespace Terraform.Play
 
             Tool.HandleInput();
             Rig.Tick(false);
+            Heatmap.Tick(Cam.transform.position, ShowHeatmap, Tool.Edits);
         }
+
+        /// <summary>
+        /// Every ore block nearby, drawn through the ground. A development view: it shows what a player
+        /// is meant to find out by digging, so it must not reach a real client.
+        /// </summary>
+        [System.NonSerialized] public bool ShowHeatmap;
+
+        public OreHeatmap Heatmap { get; private set; }
 
         void OnDestroy()
         {
@@ -657,8 +675,14 @@ namespace Terraform.Play
         {
             // Its own material per span material: these only ever appear on cut faces, which want
             // dug earth, not lawn.
-            _spanMaterials = new Material[SpanMaterials.Count];
-            for (int i = 0; i < _spanMaterials.Length; i++) _spanMaterials[i] = Lit(SpanMaterials.Colours[i]);
+            _spanMaterials = new Material[SpanMaterials.Slots];
+            for (int i = 0; i < SpanMaterials.Count; i++) _spanMaterials[i] = Lit(SpanMaterials.Colours[i]);
+
+            // Rock with some ore in it: flat colours part way between the two, until the textures arrive.
+            for (byte ore = SpanMaterials.FirstOre; ore <= SpanMaterials.LastOre; ore++)
+                for (int band = 1; band <= 2; band++)
+                    _spanMaterials[SpanMaterials.OreSlot(band, ore)] =
+                        Lit(Color.Lerp(SpanMaterials.Colours[SpanMaterials.Rock], SpanMaterials.Colours[ore], band * 0.3f));
         }
 
         static Material Unlit(Color colour)

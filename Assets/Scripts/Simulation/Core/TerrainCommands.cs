@@ -54,6 +54,9 @@ namespace Terraform.Core
         public readonly int W;
         public readonly int H;
 
+        /// <summary>What the edit did to the ground's contents, kept so undo can put them back.</summary>
+        public object Receipt;
+
         ushort[] _old;
         float _volume;
         int _movedUnits;

@@ -31,6 +31,7 @@ namespace Terraform.View
         public const string Sky = "Sky";
         public const string Water = "Water";
         public const string GridLines = "GridLines";
+        public const string Heatmap = "Heatmap";
 
         /// <summary>
         /// A fresh material for the given role. Prefers the Resources asset, falls back to
@@ -100,6 +101,12 @@ namespace Terraform.View
         public static string[] WaterShaders
         {
             get { return new[] { "Terraform/Water" }; }
+        }
+
+        // Seen through the ground, which is the whole use of it, so it needs a shader of its own.
+        public static string[] HeatmapShaders
+        {
+            get { return new[] { "Terraform/Heatmap" }; }
         }
 
         public static string[] SkyShaders

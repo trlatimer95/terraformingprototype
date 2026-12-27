@@ -1,8 +1,8 @@
 # Terrain spec: shovels, pickaxes and what they share
 
 **Status:** draft for review, 26 December 2026.
-**Built:** section 2 (the shovel) as a prototype. Everything else is design, except where a
-section says it already exists.
+**Built:** section 2 (the shovel) and most of section 5 (what is in the ground; see 5.5) as
+prototypes. Everything else is design, except where a section says it already exists.
 
 Numbers marked *(tune)* are starting points. Everything else is a rule.
 
@@ -104,6 +104,10 @@ lead to different work. Items 3.1 to 3.3 are the plan until we know.
 - Tool and skill change units per swing. They never change what the block contained.
 - A player can stop and return. Partly worked blocks keep their remaining units.
 
+**Decided, not started:** one swing must not clear a full cubic metre. Mining should take work, through
+several swings a block or a smaller chunk each swing. It waits until there is a player model with a
+swing animation. Without one, a swing that leaves the block standing looks like a missed click.
+
 ### 3.2 Tunnel shape
 
 - Tunnels follow where the player digs, not fixed tiles.
@@ -165,7 +169,8 @@ then refilling a plot always returns to the same state, so nothing can be duplic
 Underground is divided into **blocks** of 1 x 1 x 0.5 m *(tune)*. Each holds **20 units**, split
 between materials. A block with 5 iron, 5 dirt and 10 soil is 25%, 25% and 50%.
 
-- The parts always add up to 20. Rounding goes to the largest part.
+- The parts of a full block always add up to 20. Units left over by rounding go to whichever part
+  was cut shortest. A block that is only partly ground holds fewer.
 - At most four materials in one block.
 - A swing draws units from what is left, in an order fixed by the world seed and block position.
   The block always gives up exactly what it held, and the order cannot be re-rolled.
@@ -198,6 +203,25 @@ The server can work out the full contents of any block. Players learn it in thre
 
 Untouched blocks are calculated from the seed, never stored. A block is saved once its contents
 change. Dropped soil keeps its material, so filling a hole with sand leaves sand.
+
+### 5.5 What is built
+
+| Part | State |
+| --- | --- |
+| Blocks, veins, exact yields, only changed blocks kept | Built (`GroundBlocks`, `OreField`) |
+| Shovels taking and giving real materials, with undo | Built. Drops topsoil first, then subsoil, then rock, never ore |
+| Ore flecks on dug walls | Built, in three looks per ore, at 2.5%, 15% and 40% of a block |
+| Debug heatmap and exact readout | Built, on **B**. It reads server data, so it must not ship |
+| Prospecting, sampling, personal maps | Not built |
+| Harder rock giving fewer units a swing | Not built. One swing clears its whole bite, plus any scrap under 25 cm it would leave hanging |
+| Limits on carrying | Not built. Dropping soil you lack counts as topsoil owed |
+
+- A shovel's bowl touches up to sixteen cells and takes under a unit from most of them. The four
+  units therefore come one at a time from whichever blocks hold the most for the ground they have
+  left, so the total is exact and no block drifts far from its share.
+- Core grades *(tune)*: coal 75%, iron 60%, copper 55%, silver 45% of the rock. Veins run no deeper
+  than 14 m below the top of the rock.
+- Ore looks change at block edges, so a fleck can be cut off there. Left for step 6.
 
 ## 6. One action, start to finish
 
@@ -258,12 +282,15 @@ shovel click took 11 to 12 ms on the 4 km world and about 4 ms on a 256 m world.
 displayed edit time is Unity Terrain updating. That is over the 1 ms target, so step 5 needs either a
 cheaper server-side update or a revised target.
 
+Mining swings on the 4 km world, digging, yields and wall drawing together, took about 1 ms, in four
+measured swings. Tracking materials did not measurably slow the slowest shovel click.
+
 ## 10. Build order
 
 | Step | Contents | Done when |
 | --- | --- | --- |
 | 1 | The shovel | Testers like it as much as the Digger demo |
-| 2 | Material blocks, veins, debug heatmap | A tester can follow a vein to its core |
+| 2 | Material blocks, veins, debug heatmap (built, not yet playtested) | A tester can follow a vein to its core |
 | 3 | Inventory and the single action path | A random soak test conserves every unit |
 | 4 | Saving | Killing the server mid-dig loses nothing confirmed |
 | 5 | Networking | Two clients stay identical through a long dig, including a late join |

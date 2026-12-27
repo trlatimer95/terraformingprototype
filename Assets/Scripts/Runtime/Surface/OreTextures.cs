@@ -25,8 +25,11 @@ namespace Terraform.View
         /// <summary>
         /// One ore texture. Returns null if the base rock could not be read, which leaves the
         /// caller on its flat colour rather than producing something worse.
+        ///
+        /// <paramref name="amount"/> is how much of it there is, one for a solid seam. Fewer inclusions and
+        /// slightly smaller ones, never fainter: a fleck of iron is as red as a seam of it.
         /// </summary>
-        public static Texture2D Build(Texture2D rock, byte material, int size = 512)
+        public static Texture2D Build(Texture2D rock, byte material, float amount = 1f, int size = 512)
         {
             if (rock == null) return null;
 
@@ -36,12 +39,15 @@ namespace Terraform.View
             Profile p = For(material);
             var rng = new Random(p.Seed);
 
-            for (int i = 0; i < p.Blobs; i++)
+            int blobs = Mathf.Max(4, Mathf.RoundToInt(p.Blobs * amount));
+            float shrink = Mathf.Lerp(0.6f, 1f, amount);
+
+            for (int i = 0; i < blobs; i++)
             {
                 float cx = rng.Unit() * size;
                 float cy = rng.Unit() * size;
 
-                float radius = Mathf.Lerp(p.MinRadius, p.MaxRadius, rng.Unit()) * (size / 512f);
+                float radius = Mathf.Lerp(p.MinRadius, p.MaxRadius, rng.Unit()) * shrink * (size / 512f);
                 float stretch = Mathf.Lerp(1f, p.Stretch, rng.Unit());
                 float angle = rng.Unit() * Mathf.PI;
 

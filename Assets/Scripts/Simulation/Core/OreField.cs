@@ -26,7 +26,11 @@ namespace Terraform.Core
     /// mining is a server-validated edit -- so what the seed protects is knowledge, not
     /// integrity. Worth being clear about which of the two is at stake.
     ///
-    /// Deposits sit near the surface on purpose. Ore forty metres down is ore nobody finds,
+    /// Each deposit is a VEIN: a path through the rock, sometimes forked, rich along its middle and
+    /// fading outward. The fade is the point. A hard-edged body is either hit or missed; a vein that
+    /// thins out can be picked up at its edge and followed in, by digging toward whatever is richer.
+    ///
+    /// One end sits near the surface on purpose. Ore forty metres down is ore nobody finds,
     /// and the question this prototype has to answer is whether digging for it feels like
     /// anything, which needs it findable.
     /// </summary>
@@ -38,15 +42,14 @@ namespace Terraform.Core
         /// <summary>Fraction of lattice cells that hold a deposit.</summary>
         public const float Density = 0.55f;
 
-        /// <summary>
-        /// Deeper than any deposit reaches, so a column can stop sampling and emit one span
-        /// for everything below. Small, because the deposits are shallow -- which is what
-        /// keeps the per-column slice walk cheap.
-        /// </summary>
-        public const float MaxDepth = 8f;
+        /// <summary>Deepest a vein runs, in metres below the rock head.</summary>
+        public const float MaxDepth = 14f;
 
-        /// <summary>Vertical step when resolving a column into seams.</summary>
-        public const float SliceMetres = 0.5f;
+        /// <summary>Ores the field can place, in SpanMaterials order from FirstOre.</summary>
+        public const int OreCount = SpanMaterials.LastOre - SpanMaterials.FirstOre + 1;
+
+        /// <summary>Furthest a vein strays sideways from its middle. With the halo, still inside the next lattice cell.</summary>
+        const float MaxReach = 13f;
 
         /// <summary>
         /// What the ground is like at a point: how high it stands relative to the rest of the
@@ -73,35 +76,60 @@ namespace Terraform.Core
         struct Deposit
         {
             public bool Exists;
-            public float X, Z;
-
-            /// <summary>Metres below the ROCK HEAD -- not below the ground, not an altitude.</summary>
-            public float Depth;
-
-            public float Radius;
-            public float Thickness;
             public byte Material;
             public bool Outcrops;
+
+            /// <summary>Middle of the vein, and how far from it any of its ore can be.</summary>
+            public float X, Z, Bound;
+
+            /// <summary>The path, as x, metres below the ROCK HEAD, z. Segments join pairs of points.</summary>
+            public Vector3[] From, To;
+            public float[] FromWidth, ToWidth;
         }
 
+        /// <summary>A vein as a prospector's answer: where its shallow end is, and which way it runs.</summary>
         public struct Found
         {
             public float X, Z;
             public float Depth;
             public float Radius;
-            public float Thickness;
+            public float Length;
+            public float Heading;
             public byte Material;
             public bool Outcrops;
         }
 
-        /// <summary>Mineral at a point and depth below the rock head, or Rock if none.</summary>
-        public byte MaterialAt(float worldX, float depthBelowRockHead, float worldZ)
+        // Share of the rock in the core, and how wide the vein is, for coal, iron, copper, silver.
+        static readonly float[] Peak = { 0.75f, 0.60f, 0.55f, 0.45f };
+        static readonly float[] Width = { 1.35f, 1.10f, 1.00f, 0.85f };
+
+        /// <summary>Half-width of the core and how fast the share falls beyond it, for a vein one metre wide.</summary>
+        const float CoreMetres = 0.35f, Falloff = 1.35f;
+
+        /// <summary>Below this share there is nothing worth calling ore.</summary>
+        const float Faintest = 0.025f;
+
+        const float WidestScale = 1.35f * 1.3f;
+        static readonly float HaloMetres = (CoreMetres + Mathf.Log(0.75f / Faintest) / Falloff) * WidestScale;
+
+        /// <summary>Core share of an ore's veins, so a readout or a test can say how close to it a block is.</summary>
+        public static float PeakOf(byte ore) { return Peak[ore - SpanMaterials.FirstOre]; }
+
+        /// <summary>
+        /// Each ore's share of the rock at a point and depth below the rock head, 0 to 1. False when
+        /// there is none at all. Where veins cross, both are there, up to most of the rock between them.
+        /// </summary>
+        public bool GradesAt(float worldX, float depthBelowRockHead, float worldZ, float[] grades)
         {
+            for (int i = 0; i < OreCount; i++) grades[i] = 0f;
+            if (depthBelowRockHead > MaxDepth + HaloMetres) return false;
+
             int cx = Mathf.FloorToInt(worldX / CellMetres);
             int cz = Mathf.FloorToInt(worldZ / CellMetres);
+            var at = new Vector3(worldX, depthBelowRockHead, worldZ);
+            float total = 0f;
 
-            // The neighbours too: a deposit near a cell edge reaches across it, and testing
-            // only the containing cell would clip every one of them into a straight line.
+            // The neighbours too: a vein runs well past the lattice cell it belongs to.
             for (int j = -1; j <= 1; j++)
             {
                 for (int i = -1; i <= 1; i++)
@@ -109,21 +137,42 @@ namespace Terraform.Core
                     Deposit d = At(cx + i, cz + j);
                     if (!d.Exists) continue;
 
-                    float dx = worldX - d.X;
-                    float dz = worldZ - d.Z;
+                    float dx = worldX - d.X, dz = worldZ - d.Z;
+                    if (dx * dx + dz * dz > d.Bound * d.Bound) continue;
 
-                    if (dx * dx + dz * dz > d.Radius * d.Radius) continue;
-                    if (Mathf.Abs(depthBelowRockHead - d.Depth) > d.Thickness * 0.5f) continue;
+                    int ore = d.Material - SpanMaterials.FirstOre;
+                    float g = Share(ref d, at) * Peak[ore];
+                    if (g < Faintest || g <= grades[ore]) continue;
 
-                    return d.Material;
+                    total += g - grades[ore];
+                    grades[ore] = g;
                 }
             }
 
-            return SpanMaterials.Rock;
+            const float most = 0.85f;
+            if (total > most)
+                for (int i = 0; i < OreCount; i++) grades[i] *= most / total;
+
+            return total > 0f;
+        }
+
+        /// <summary>One in the core, falling away with distance from the path, faster where it is pinched.</summary>
+        static float Share(ref Deposit d, Vector3 at)
+        {
+            float nearest = float.MaxValue;
+            for (int i = 0; i < d.From.Length; i++)
+            {
+                Vector3 along = d.To[i] - d.From[i];
+                float t = Mathf.Clamp01(Vector3.Dot(at - d.From[i], along) / Mathf.Max(1e-6f, along.sqrMagnitude));
+                float width = Mathf.Lerp(d.FromWidth[i], d.ToWidth[i], t);
+                float away = (at - (d.From[i] + along * t)).magnitude / width;
+                if (away < nearest) nearest = away;
+            }
+            return Mathf.Exp(-Falloff * Mathf.Max(0f, nearest - CoreMetres));
         }
 
         /// <summary>
-        /// Every deposit whose centre falls in a world rectangle, nearest first.
+        /// Every vein whose shallow end falls in a world rectangle, nearest first.
         ///
         /// A development and server-side tool. Handing this to a client would give away the
         /// thing the seed exists to protect.
@@ -143,14 +192,26 @@ namespace Terraform.Core
                 {
                     Deposit d = At(cx, cz);
                     if (!d.Exists) continue;
-                    if (d.X < minX || d.X > maxX || d.Z < minZ || d.Z > maxZ) continue;
+
+                    Vector3 mouth = d.From[0];
+                    if (mouth.x < minX || mouth.x > maxX || mouth.z < minZ || mouth.z > maxZ) continue;
+
+                    float length = 0f;
+                    Vector3 far = mouth;
+                    for (int i = 0; i < d.From.Length; i++)
+                    {
+                        if (d.From[i] != far) break;   // the fork starts here; the trunk is measured
+                        length += (d.To[i] - d.From[i]).magnitude;
+                        far = d.To[i];
+                    }
 
                     found.Add(new Found
                     {
-                        X = d.X, Z = d.Z,
-                        Depth = d.Depth,
-                        Radius = d.Radius,
-                        Thickness = d.Thickness,
+                        X = mouth.x, Z = mouth.z,
+                        Depth = mouth.y,
+                        Radius = 1.5f,
+                        Length = length,
+                        Heading = Mathf.Atan2(far.x - mouth.x, far.z - mouth.z) * Mathf.Rad2Deg,
                         Material = d.Material,
                         Outcrops = d.Outcrops
                     });
@@ -242,31 +303,119 @@ namespace Terraform.Core
                 break;
             }
 
+            BuildVein(ref d, h);
+            return d;
+        }
+
+        /// <summary>
+        /// Lay the path: a trunk that wanders and dips away from a shallow end, swelling and pinching
+        /// as it goes, and often one fork off its middle.
+        /// </summary>
+        void BuildVein(ref Deposit d, uint h)
+        {
+            const int trunk = 5;
+            float scale = Width[d.Material - SpanMaterials.FirstOre];
+            var points = new Vector3[trunk + 1];
+            var widths = new float[trunk + 1];
+
             h = Hash(h);
-            float spread = Unit(h);
+            float heading = Unit(h) * Mathf.PI * 2f;
+            h = Hash(h);
+            float dip = Mathf.Lerp(0.08f, 0.45f, Unit(h));   // metres down per metre along
 
-            d.Radius = Mathf.Lerp(3f, 7f, spread);
-            d.Thickness = Mathf.Lerp(1.5f, 3.5f, spread);
+            for (int i = 0; i <= trunk; i++)
+            {
+                h = Hash(h);
+                widths[i] = Mathf.Lerp(0.75f, 1.3f, Unit(h)) * scale;
+                if (i == trunk) break;
 
-            // Where rock reaches the surface the rock head IS the surface, so a deposit
-            // centred near zero breaks ground. Everywhere else it stays under a metre or two
-            // of rock, which is still within a couple of swings.
+                h = Hash(h);
+                heading += (Unit(h) - 0.5f) * 1.1f;
+                h = Hash(h);
+                float step = Mathf.Lerp(2.4f, 4.4f, Unit(h));
+                h = Hash(h);
+                float down = step * dip * Mathf.Lerp(0.3f, 1.7f, Unit(h));
+                points[i + 1] = points[i] + new Vector3(Mathf.Sin(heading) * step, down, Mathf.Cos(heading) * step);
+            }
+
+            // Centred on the lattice point, so nothing strays past the cells GradesAt looks in.
+            var shift = new Vector3(d.X - (points[0].x + points[trunk].x) * 0.5f, 0f, d.Z - (points[0].z + points[trunk].z) * 0.5f);
+            for (int i = 0; i <= trunk; i++) points[i] += shift;
+
+            // Where rock reaches the surface the rock head IS the surface, so a vein starting near
+            // zero breaks ground. Everywhere else it starts under a metre or so of rock, which is
+            // still within a couple of swings.
+            float elevation;
+            bool rocky = false;
+            if (_probe != null) _probe(points[0].x, points[0].z, out elevation, out rocky);
             h = Hash(h);
             d.Outcrops = rocky && Unit(h) < 0.55f;
+            h = Hash(h);
+            float start = d.Outcrops ? Mathf.Lerp(-0.3f, 0.5f, Unit(h)) : Mathf.Lerp(0.4f, 2.5f, Unit(h));
+
+            var from = new List<Vector3>();
+            var to = new List<Vector3>();
+            var fromWidth = new List<float>();
+            var toWidth = new List<float>();
+
+            for (int i = 0; i <= trunk; i++)
+            {
+                points[i].y = Mathf.Min(points[i].y + start, MaxDepth);
+                points[i] = Rein(points[i], d);
+                if (i == 0) continue;
+                from.Add(points[i - 1]); to.Add(points[i]);
+                fromWidth.Add(widths[i - 1]); toWidth.Add(widths[i]);
+            }
 
             h = Hash(h);
-            d.Depth = d.Outcrops
-                ? Mathf.Lerp(-0.5f, 1.5f, Unit(h))
-                : Mathf.Lerp(1f, 5f, Unit(h));
+            if (Unit(h) < 0.6f)
+            {
+                h = Hash(h);
+                int at = 1 + (int)(Unit(h) * (trunk - 1));
+                Vector3 p = points[at];
+                float w = widths[at];
 
-            return d;
+                h = Hash(h);
+                float turn = Mathf.Lerp(0.7f, 1.3f, Unit(h));
+                h = Hash(h);
+                Vector3 run = points[at] - points[at - 1];
+                float fork = Mathf.Atan2(run.x, run.z) + (Unit(h) < 0.5f ? -turn : turn);
+
+                for (int i = 0; i < 2; i++)
+                {
+                    h = Hash(h);
+                    float step = Mathf.Lerp(2f, 3.6f, Unit(h));
+                    h = Hash(h);
+                    float down = step * Mathf.Lerp(-0.2f, 0.4f, Unit(h));
+                    Vector3 next = Rein(p + new Vector3(Mathf.Sin(fork) * step, down, Mathf.Cos(fork) * step), d);
+                    next.y = Mathf.Clamp(next.y, 0.4f, MaxDepth);
+
+                    float narrow = Mathf.Max(0.7f * scale, w * 0.8f);
+                    from.Add(p); to.Add(next);
+                    fromWidth.Add(w); toWidth.Add(narrow);
+                    p = next;
+                    w = narrow;
+                }
+            }
+
+            d.From = from.ToArray(); d.To = to.ToArray();
+            d.FromWidth = fromWidth.ToArray(); d.ToWidth = toWidth.ToArray();
+            d.Bound = MaxReach + HaloMetres;
+        }
+
+        static Vector3 Rein(Vector3 p, Deposit d)
+        {
+            float dx = p.x - d.X, dz = p.z - d.Z;
+            float away = Mathf.Sqrt(dx * dx + dz * dz);
+            if (away <= MaxReach) return p;
+            return new Vector3(d.X + dx * MaxReach / away, p.y, d.Z + dz * MaxReach / away);
         }
 
         /// <summary>
         /// Integer avalanche. Adjacent lattice cells must not correlate, or the deposits line
         /// up into rows.
         /// </summary>
-        static uint Hash(uint x)
+        internal static uint Hash(uint x)
         {
             x ^= 2747636419u;
             x *= 2654435769u;

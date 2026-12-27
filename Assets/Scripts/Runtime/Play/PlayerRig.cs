@@ -51,6 +51,11 @@ namespace Terraform.Play
             if (Player != null) return;
 
             var go = new GameObject("Player");
+
+            // The eye is inside the capsule, and whether a ray starting there hits it depends on
+            // rounding: it did not at the spawn, and did at most places O jumps to, so every swing
+            // was aimed at the player's own head. Still collides with everything; only aim skips it.
+            go.layer = LayerMask.NameToLayer("Ignore Raycast");
             go.transform.SetParent(transform, false);
 
             var cc = go.AddComponent<CharacterController>();
@@ -154,9 +159,9 @@ namespace Terraform.Play
 
             // Deposits are measured from the rock head, so add the soil: how far down from where I stand.
             float soil = _world.SoilThicknessAt(d.X, d.Z);
-            return string.Format("{0} {1} of {2}: dig {3:0.0} m ({4:0.0} m soil + {5:0.0} m rock), {6:0.0} m thick",
+            return string.Format("{0} {1} of {2}: dig {3:0.0} m ({4:0.0} m soil + {5:0.0} m rock), then it runs {6} for {7:0} m",
                                  SpanMaterials.Names[d.Material], _deposit + 1, _world.Deposits.Count,
-                                 soil + d.Depth, soil, d.Depth, d.Thickness);
+                                 soil + d.Depth, soil, d.Depth, TerrainWorld.HeadingName(d.Heading), d.Length);
         }
 
         void Teleport(Vector3 position, Quaternion rotation)

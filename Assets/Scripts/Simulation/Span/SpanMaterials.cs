@@ -42,6 +42,22 @@ namespace Terraform.Span
 
         public const int Count = 8;
 
+        /// <summary>Materials a block can hold: everything but the surface skin, which is only a look.</summary>
+        public const int Solids = SurfaceSkin;
+
+        /// <summary>
+        /// Looks a cut face can have: every material, then flecked and plentiful rock for each ore.
+        /// A solid seam uses the ore's own slot.
+        /// </summary>
+        public const int Slots = Count + (LastOre - FirstOre + 1) * 2;
+
+        /// <summary>The look of rock holding an ore: band 0 none, 1 flecks, 2 plenty, 3 a seam.</summary>
+        public static byte OreSlot(int band, byte ore)
+        {
+            if (band <= 0) return Rock;
+            return band >= 3 ? ore : (byte)(Count + (ore - FirstOre) * 2 + band - 1);
+        }
+
         public static readonly string[] Names =
         {
             "topsoil", "subsoil", "rock", "coal", "iron", "copper", "silver", "surface"

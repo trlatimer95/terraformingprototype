@@ -143,7 +143,50 @@ namespace Terraform.Simulation
 
 
             _ceded = new bool[BricksX * BricksZ];
+            Blocks = new GroundBlocks(this);
         }
+
+        /// <summary>What the ground is made of, block by block. The spans only say where it is.</summary>
+        public readonly GroundBlocks Blocks;
+
+        /// <summary>
+        /// Rock head of each cell when its ground was first stored, by cell. Veins are measured from it,
+        /// so it must not move when the surface above is dug away or built up.
+        /// </summary>
+        readonly Dictionary<int, int> _rockHeadMm = new Dictionary<int, int>();
+
+        public int RockHeadMm(int cx, int cz)
+        {
+            int mm;
+            return _rockHeadMm.TryGetValue(cz * Ground.CellsX + cx, out mm) ? mm : NaturalRockHeadMm(cx, cz);
+        }
+
+        int NaturalRockHeadMm(int cx, int cz)
+        {
+            float soil = TopsoilDepth + SubsoilDepth;
+            if (SoilProfile != null)
+            {
+                Vector2 profile = SoilProfile(cx * ColumnsPerCell + ColumnsPerCell / 2, cz * ColumnsPerCell + ColumnsPerCell / 2);
+                soil = profile.x + profile.y;
+            }
+            return SpanGrid.ToMm(Ground.MetresAt(cx + 0.5f, cz + 0.5f) - soil);
+        }
+
+        public bool IsMaterialised(int colX, int colZ)
+        {
+            return !Spans.InBounds(colX, colZ) || Surface(ColIndex(colX, colZ)) != int.MinValue;
+        }
+
+        /// <summary>Store the ground of whole cells as it is now, before a surface edit moves it.</summary>
+        public void MaterialiseCells(int cx0, int cz0, int cx1, int cz1)
+        {
+            for (int colZ = cz0 * ColumnsPerCell; colZ < (cz1 + 1) * ColumnsPerCell; colZ++)
+                for (int colX = cx0 * ColumnsPerCell; colX < (cx1 + 1) * ColumnsPerCell; colX++)
+                    Materialise(colX, colZ);
+        }
+
+        /// <summary>The layer newly raised ground is laid as. What was tipped out decides it.</summary>
+        public byte FillMaterial = SpanMaterials.Topsoil;
 
         // ---- indexing ----------------------------------------------------------
 
@@ -248,6 +291,27 @@ namespace Terraform.Simulation
         // ---- materialising -----------------------------------------------------
 
         /// <summary>
+        /// Where a column's layers would lie if it were stored now: its top, the bottom of the topsoil
+        /// and the bottom of the subsoil. Never below the floor.
+        /// </summary>
+        public void NaturalLayers(int colX, int colZ, out int top, out int soil, out int sub)
+        {
+            float topsoil = TopsoilDepth;
+            float subsoil = SubsoilDepth;
+
+            if (SoilProfile != null)
+            {
+                Vector2 profile = SoilProfile(colX, colZ);
+                topsoil = profile.x;
+                subsoil = profile.y;
+            }
+
+            top = Mathf.Max(Spans.FloorMm, SurfaceMmAt(colX, colZ));
+            soil = Mathf.Max(Spans.FloorMm, top - SpanGrid.ToMm(topsoil));
+            sub = Mathf.Max(Spans.FloorMm, soil - SpanGrid.ToMm(subsoil));
+        }
+
+        /// <summary>
         /// Give a column real spans, layered down from the surface. Idempotent: a column
         /// already carrying stored state is left alone, because that state is the whole
         /// point of storing it.
@@ -259,8 +323,13 @@ namespace Terraform.Simulation
             int i = ColIndex(colX, colZ);
             if (Surface(i) != int.MinValue) return;
 
-            int top = SurfaceMmAt(colX, colZ);
+            int cell = colZ / ColumnsPerCell * Ground.CellsX + colX / ColumnsPerCell;
+            if (!_rockHeadMm.ContainsKey(cell))
+                _rockHeadMm[cell] = NaturalRockHeadMm(colX / ColumnsPerCell, colZ / ColumnsPerCell);
+
             int floor = Spans.FloorMm;
+            int top, soil, sub;
+            NaturalLayers(colX, colZ, out top, out soil, out sub);
 
             if (top <= floor)
             {
@@ -268,19 +337,6 @@ namespace Terraform.Simulation
                 MaterialisedColumns++;
                 return;
             }
-
-            float topsoil = TopsoilDepth;
-            float subsoil = SubsoilDepth;
-
-            if (SoilProfile != null)
-            {
-                Vector2 profile = SoilProfile(colX, colZ);
-                topsoil = profile.x;
-                subsoil = profile.y;
-            }
-
-            int soil = Mathf.Max(floor, top - SpanGrid.ToMm(topsoil));
-            int sub = Mathf.Max(floor, soil - SpanGrid.ToMm(subsoil));
 
             if (sub > floor) AppendRock(colX, colZ, floor, sub);
             if (soil > sub) Spans.Append(colX, colZ, sub, soil, SpanMaterials.Subsoil);
@@ -309,61 +365,16 @@ namespace Terraform.Simulation
         public float OreBottomMetres = 0.8f;
 
         /// <summary>
-        /// Fill the rock part of a column, split wherever the mineral changes.
-        ///
-        /// One span for the whole of the rock cannot hold a seam. Deciding its material from
-        /// a single midpoint sample means a three-metre band of coal, forty metres down a
-        /// column, is judged by a point twenty metres away from it -- so the answer is always
-        /// plain rock and no deposit ever appears, however carefully it was placed.
-        ///
-        /// Walking the column in slices and coalescing equal runs is what turns the field
-        /// into geometry. Only the top of the rock needs walking: nothing is buried deeper
-        /// than OreField.MaxDepth, so everything below that is one span of rock and costs one
-        /// append rather than eighty.
-        ///
-        /// Depth is measured from the ROCK HEAD, not from the ground. Ore sits in rock, so a
-        /// seam should not move up and down with whatever thickness of soil happens to lie on
-        /// top -- and where rock reaches the surface the two coincide, which is what lets a
-        /// seam outcrop on a bare face instead of always hiding under turf.
+        /// Fill the rock part of a column: one span, whatever ore is in it. A vein fades through the
+        /// rock rather than sitting in it as a layer, so what the rock holds is the blocks' business.
         /// </summary>
         void AppendRock(int colX, int colZ, int floorMm, int rockHeadMm)
         {
             float wx = Spans.WorldX(colX) + Spans.ColumnSize * 0.5f;
             float wz = Spans.WorldZ(colZ) + Spans.ColumnSize * 0.5f;
 
-            if (!UseOreField || Ore == null)
-            {
-                Spans.Append(colX, colZ, floorMm, rockHeadMm, LegacyBody(wx, wz, floorMm, rockHeadMm));
-                return;
-            }
-
-            int sliceMm = Mathf.Max(1, SpanGrid.ToMm(OreField.SliceMetres));
-            int deepestMm = Mathf.Max(floorMm, rockHeadMm - SpanGrid.ToMm(OreField.MaxDepth));
-
-            // Everything below anything a deposit can reach, in one piece.
-            if (deepestMm > floorMm) Spans.Append(colX, colZ, floorMm, deepestMm, SpanMaterials.Rock);
-
-            int runBottom = deepestMm;
-            byte runMaterial = 255;
-
-            for (int y = deepestMm; y < rockHeadMm; y += sliceMm)
-            {
-                int top = Mathf.Min(y + sliceMm, rockHeadMm);
-
-                float depth = SpanGrid.ToMetres(rockHeadMm - (y + top) / 2);
-                byte m = Ore.MaterialAt(wx, depth, wz);
-
-                if (runMaterial == 255) { runMaterial = m; runBottom = y; continue; }
-
-                if (m == runMaterial) continue;
-
-                Spans.Append(colX, colZ, runBottom, y, runMaterial);
-                runMaterial = m;
-                runBottom = y;
-            }
-
-            if (runMaterial != 255 && rockHeadMm > runBottom)
-                Spans.Append(colX, colZ, runBottom, rockHeadMm, runMaterial);
+            Spans.Append(colX, colZ, floorMm, rockHeadMm,
+                         UseOreField ? SpanMaterials.Rock : LegacyBody(wx, wz, floorMm, rockHeadMm));
         }
 
         /// <summary>The single demonstration body, for when the field is switched off.</summary>
@@ -464,7 +475,13 @@ namespace Terraform.Simulation
                     int newSurface = SurfaceMmAt(cx, cz);
                     if (newSurface >= Surface(i)) continue;      // not being lowered
 
-                    int roofBottom = column[column.Count - 1].BottomMm;
+                    // Down to the first gap, not the first change of layer: turf lying on subsoil
+                    // is not a roof over it, and solid ground all the way down is not one at all.
+                    int under = column.Count - 1;
+                    while (under > 0 && column[under - 1].TopMm == column[under].BottomMm) under--;
+                    if (under == 0) continue;
+
+                    int roofBottom = column[under].BottomMm;
 
                     // A roof this thin is not a roof, it is the lip of a pit, and protecting
                     // it locks ground for no reason. Cutting a cube down from open ground
@@ -508,7 +525,7 @@ namespace Terraform.Simulation
                     if (capped)
                     {
                         if (newSurface > oldSurface)
-                            Spans.Append(cx, cz, oldSurface, newSurface, SpanMaterials.Topsoil);
+                            Spans.Append(cx, cz, oldSurface, newSurface, FillMaterial);
                         else
                             Spans.Subtract(cx, cz, newSurface, oldSurface);
                     }
@@ -522,6 +539,30 @@ namespace Terraform.Simulation
         }
 
         // ---- mining ------------------------------------------------------------
+
+        /// <summary>Thickest scrap a swing clears along with its cut, in metres.</summary>
+        public const float MaxLeftover = 0.25f;
+
+        /// <summary>
+        /// Stretch a cut over any scrap it would leave hanging: ground above it or below it that is
+        /// thin and already open on the far side. The columns of a sloping floor end at different
+        /// heights, so a level cut took most of it and left a few centimetres of the taller ones in
+        /// mid-air, which looked as though the swing had done nothing.
+        /// </summary>
+        void TakeLeftovers(int cx, int cz, int most, ref int lo, ref int hi)
+        {
+            List<MaterialSpan> column = Spans.Column(cx, cz);
+            for (int i = 0; i < column.Count; )
+            {
+                int bottom = column[i].BottomMm, top = column[i].TopMm;
+                for (i++; i < column.Count && column[i].BottomMm == top; i++) top = column[i].TopMm;
+
+                // Only ground this cut goes into. A scrap it does not touch is not its business.
+                if (bottom >= hi || top <= lo) continue;
+                if (top > hi && top - hi <= most) hi = top;
+                if (bottom < lo && bottom > Spans.FloorMm && lo - bottom <= most) lo = bottom;
+            }
+        }
 
         /// <summary>
         /// Cut a cube out of the world. Returns the volume removed, or zero if the swing
@@ -568,10 +609,14 @@ namespace Terraform.Simulation
             float half = footprint * 0.5f;
             float halfDepth = depth * 0.5f;
 
-            int x0 = Mathf.FloorToInt((point.x - half - Spans.Origin.x) / Spans.ColumnSize);
-            int x1 = Mathf.FloorToInt((point.x + half - Spans.Origin.x - 0.0001f) / Spans.ColumnSize);
-            int z0 = Mathf.FloorToInt((point.z - half - Spans.Origin.z) / Spans.ColumnSize);
-            int z1 = Mathf.FloorToInt((point.z + half - Spans.Origin.z - 0.0001f) / Spans.ColumnSize);
+            // A centimetre in from each side. Less is not enough: two kilometres from the origin a
+            // float steps by a quarter of a millimetre, a cut lined up with the columns spilled into
+            // the next one over, and a one metre swing took a metre and a half of ground.
+            const float inset = 0.01f;
+            int x0 = Mathf.FloorToInt((point.x - half - Spans.Origin.x + inset) / Spans.ColumnSize);
+            int x1 = Mathf.FloorToInt((point.x + half - Spans.Origin.x - inset) / Spans.ColumnSize);
+            int z0 = Mathf.FloorToInt((point.z - half - Spans.Origin.z + inset) / Spans.ColumnSize);
+            int z1 = Mathf.FloorToInt((point.z + half - Spans.Origin.z - inset) / Spans.ColumnSize);
 
             int bottomMm = SpanGrid.ToMm(point.y - halfDepth);
             int topMm = SpanGrid.ToMm(point.y + halfDepth);
@@ -609,6 +654,10 @@ namespace Terraform.Simulation
                         // where the cut lands exactly on a span boundary.
                         hi = column[column.Count - 1].TopMm + 1;
                         lo = hi - depthMm;
+                    }
+                    else if (!selective)
+                    {
+                        TakeLeftovers(cx, cz, Mathf.Min(SpanGrid.ToMm(MaxLeftover), depthMm / 2), ref lo, ref hi);
                     }
 
                     if (selective) Spans.SubtractMaterial(cx, cz, lo, hi, material);

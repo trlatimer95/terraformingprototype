@@ -47,6 +47,9 @@ namespace Terraform.Simulation
     /// <summary>The outcome of a surface edit: whether it happened, and which vertices it could have moved.</summary>
     public struct SurfaceEdit
     {
+        /// <summary>What a shovel took out of the ground or put into it, in whole units.</summary>
+        public BlockMix Material;
+
         public bool Applied;
         public string Refusal;
         public float Volume;
@@ -95,6 +98,9 @@ namespace Terraform.Simulation
     /// <summary>The outcome of a swing.</summary>
     public struct DigResult
     {
+        /// <summary>What came out of the ground, in whole units: forty to the cubic metre.</summary>
+        public BlockMix Yield;
+
         public bool Applied;
         public string Note;
         public float RemovedCubicMetres;
@@ -359,19 +365,70 @@ namespace Terraform.Simulation
         /// <summary>
         /// One shovel at one plot: dug for a negative direction, dropped for a positive one. The one
         /// action a click makes, and it either moves exactly one shovel or changes nothing and says why.
+        ///
+        /// The material goes to or comes from <paramref name="pack"/> in the same step, so a refused
+        /// shovel moves neither and an applied one moves both.
         /// </summary>
-        public SurfaceEdit Shovel(int vx, int vz, int direction)
+        public SurfaceEdit Shovel(int vx, int vz, int direction, MaterialPack pack = null)
         {
-            return MovePlot(vx, vz, direction < 0 ? -Settings.ShovelUnits : Settings.ShovelUnits);
+            return MovePlot(vx, vz, direction < 0 ? -Settings.ShovelUnits : Settings.ShovelUnits, pack);
         }
 
-        SurfaceEdit MovePlot(int vx, int vz, int deltaUnits)
+        SurfaceEdit MovePlot(int vx, int vz, int deltaUnits, MaterialPack pack)
         {
             string refusal = WhyNotPlot(vx, vz, deltaUnits);
             if (refusal != null) return new SurfaceEdit { Refusal = refusal };
 
             var command = new VertexAdjustCommand(vx, vz, 1, 1, vx, vz, deltaUnits, MaxStepUnits, 0f);
-            return Apply(command, vx - 2, vz - 2, vx + 1, vz + 1);
+            WatchPlots(vx - 2, vz - 2, vx + 1, vz + 1);
+
+            int units = Mathf.Abs(deltaUnits) * GroundBlocks.UnitsPerHeightUnit;
+            BlockMix fill = deltaUnits < 0 ? new BlockMix() : (pack ?? new MaterialPack()).ChooseFill(units);
+
+            Hybrid.FillMaterial = fill.Bulk;
+            SurfaceEdit edit = Apply(command, vx - 2, vz - 2, vx + 1, vz + 1);
+            Hybrid.FillMaterial = SpanMaterials.Topsoil;
+            if (!edit.Applied) return edit;
+
+            GroundBlocks.Receipt receipt = Hybrid.Blocks.SettleShovel(deltaUnits < 0 ? units : 0, fill);
+            command.Receipt = receipt;
+            edit.Material = receipt.Moved;
+            Carry(pack, receipt);
+            return edit;
+        }
+
+        static void Carry(MaterialPack pack, GroundBlocks.Receipt receipt)
+        {
+            if (pack == null) return;
+            if (receipt.Taken) pack.Add(receipt.Moved);
+            else pack.Remove(receipt.Moved);
+        }
+
+        /// <summary>
+        /// Store the ground under a surface edit and note its blocks, before the edit moves it. Stored
+        /// first, because layers are measured down from the surface: left until later, ground dug
+        /// through its turf would grow a new one.
+        /// </summary>
+        void WatchPlots(int cx0, int cz0, int cx1, int cz1)
+        {
+            cx0 = Mathf.Max(0, cx0); cz0 = Mathf.Max(0, cz0);
+            cx1 = Mathf.Min(Grid.CellsX - 1, cx1); cz1 = Mathf.Min(Grid.CellsZ - 1, cz1);
+            Hybrid.MaterialiseCells(cx0, cz0, cx1, cz1);
+
+            int low = int.MaxValue, high = int.MinValue, per = Hybrid.ColumnsPerCell;
+            for (int z = cz0 * per; z < (cz1 + 1) * per; z++)
+            {
+                for (int x = cx0 * per; x < (cx1 + 1) * per; x++)
+                {
+                    int top = Hybrid.TopMm(x, z);
+                    low = Mathf.Min(low, top);
+                    high = Mathf.Max(high, top);
+                }
+            }
+
+            // One shovel either way, and a block below that in case the top ones are nearly empty.
+            int reach = Settings.ShovelUnits * 50 + 1;
+            Hybrid.Blocks.Watch(cx0, cz0, cx1, cz1, low - reach - GroundBlocks.BlockMm, high + reach);
         }
 
         const string RimRefusal = "the edge of a mine opening cannot be shovelled";
@@ -400,7 +457,8 @@ namespace Terraform.Simulation
         /// it: digging before filling on a tie, then the plot nearest the aim. Working the worst plot
         /// first keeps the site tidy at every stage, and never wastes a click.
         /// </summary>
-        public SurfaceEdit LevelOne(LevelSite site, Vector3 from, float reach, int aimVx, int aimVz, out int movedVx, out int movedVz)
+        public SurfaceEdit LevelOne(LevelSite site, Vector3 from, float reach, int aimVx, int aimVz, out int movedVx, out int movedVz,
+                                    MaterialPack pack = null)
         {
             movedVx = aimVx;
             movedVz = aimVz;
@@ -438,7 +496,7 @@ namespace Terraform.Simulation
                 Candidate c = candidates[i];
                 int step = Mathf.Clamp(c.Difference, -Settings.ShovelUnits, Settings.ShovelUnits);
 
-                edit = MovePlot(c.Vx, c.Vz, step);
+                edit = MovePlot(c.Vx, c.Vz, step, pack);
                 if (edit.Applied)
                 {
                     movedVx = c.Vx;
@@ -534,7 +592,7 @@ namespace Terraform.Simulation
         }
 
         /// <summary>Take back the last surface edit, unless that would break into a tunnel dug since.</summary>
-        public SurfaceEdit Undo()
+        public SurfaceEdit Undo(MaterialPack pack = null)
         {
             var edit = new SurfaceEdit();
             if (!_log.Undo(Grid)) { edit.Refusal = "nothing to undo"; return edit; }
@@ -557,11 +615,27 @@ namespace Terraform.Simulation
 
             // Columns under the ground that moved must follow it back, and taking back soil laid over
             // a tunnel is still a cut above one.
-            if (!Hybrid.ResyncCells(rx0, rz0, rx1, rz1))
+            var receipt = command.Receipt as GroundBlocks.Receipt;
+            if (receipt != null)
+            {
+                WatchPlots(rx0, rz0, rx1, rz1);
+                Hybrid.FillMaterial = receipt.Moved.Bulk;
+            }
+
+            bool roofHolds = Hybrid.ResyncCells(rx0, rz0, rx1, rz1);
+            Hybrid.FillMaterial = SpanMaterials.Topsoil;
+            if (!roofHolds)
             {
                 _log.Redo(Grid);
                 edit.Refusal = RoofRefusal();
                 return edit;
+            }
+
+            if (receipt != null)
+            {
+                GroundBlocks.Receipt back = Hybrid.Blocks.Reverse(receipt);
+                edit.Material = back.Moved;
+                Carry(pack, back);
             }
 
             edit.Applied = true;
@@ -580,8 +654,11 @@ namespace Terraform.Simulation
         /// <summary>
         /// One swing. <paramref name="fromSurface"/>: a swing that hit the terrain follows the
         /// surface; one that hit dug ground cuts a band around the point instead.
+        /// <paramref name="aimed"/>: the ground under the crosshair, which decides the layer a
+        /// selective swing takes. Without it the middle of the cut does.
         /// </summary>
-        public DigResult Mine(Vector3 at, float footprint, float bite, bool selective, bool fromSurface)
+        public DigResult Mine(Vector3 at, float footprint, float bite, bool selective, bool fromSurface,
+                              MaterialPack pack = null, Vector3? aimed = null)
         {
             var result = new DigResult();
             byte target = SpanMaterials.Rock;
@@ -589,11 +666,12 @@ namespace Terraform.Simulation
             if (selective)
             {
                 int mx, mz;
-                ColumnAt(at.x, at.z, out mx, out mz);
+                Vector3 sample = aimed ?? at;
+                ColumnAt(sample.x, sample.z, out mx, out mz);
 
                 Hybrid.Cede(Hybrid.BrickOfColumn(Mathf.Max(0, mx)), Hybrid.BrickOfColumn(Mathf.Max(0, mz)));
 
-                target = Hybrid.Spans.MaterialAt(mx, mz, SpanGrid.ToMm(at.y));
+                target = Hybrid.Spans.MaterialAt(mx, mz, SpanGrid.ToMm(sample.y));
                 if (target == 255)
                 {
                     result.Note = "aimed at air";
@@ -602,15 +680,71 @@ namespace Terraform.Simulation
                 }
             }
 
+            WatchSwing(at, footprint, bite, fromSurface);
             result.RemovedCubicMetres = Hybrid.Mine(at, footprint, bite, target, selective, fromSurface);
+            result.Yield = Hybrid.Blocks.SettleDug();
+            if (pack != null) pack.Add(result.Yield);
             result.Applied = true;
-            result.Note = string.Format("{0} {1:0.000} m^3",
-                selective ? SpanMaterials.Names[target < SpanMaterials.Count ? target : 0] : "everything",
-                result.RemovedCubicMetres);
+            result.Note = result.RemovedCubicMetres > 0f
+                ? string.Format("got {0}   ({1:0.00} m^3)", result.Yield, result.RemovedCubicMetres)
+                : "nothing there";
 
             // Before anything flushes and forgets them.
             result.TouchedBricks = new List<int>(Hybrid.Dirty);
             return result;
+        }
+
+        /// <summary>Note the blocks a swing can reach. Ground is stored first, as the swing itself would.</summary>
+        void WatchSwing(Vector3 at, float footprint, float bite, bool fromSurface)
+        {
+            float half = footprint * 0.5f, cell = Grid.CellSize;
+            int cx0 = Mathf.Max(0, Mathf.FloorToInt((at.x - half - Grid.Origin.x) / cell));
+            int cz0 = Mathf.Max(0, Mathf.FloorToInt((at.z - half - Grid.Origin.z) / cell));
+            int cx1 = Mathf.Min(Grid.CellsX - 1, Mathf.FloorToInt((at.x + half - Grid.Origin.x - 0.0001f) / cell));
+            int cz1 = Mathf.Min(Grid.CellsZ - 1, Mathf.FloorToInt((at.z + half - Grid.Origin.z - 0.0001f) / cell));
+
+            int spare = SpanGrid.ToMm(HybridWorld.MaxLeftover);
+            int low = SpanGrid.ToMm(at.y - bite * 0.5f) - spare, high = SpanGrid.ToMm(at.y + bite * 0.5f) + spare;
+
+            if (fromSurface)
+            {
+                // Each column is cut from its own top, so the reach is from the lowest top to the highest.
+                Hybrid.MaterialiseCells(cx0, cz0, cx1, cz1);
+                int per = Hybrid.ColumnsPerCell, lowest = int.MaxValue, highest = int.MinValue;
+                for (int z = cz0 * per; z < (cz1 + 1) * per; z++)
+                {
+                    for (int x = cx0 * per; x < (cx1 + 1) * per; x++)
+                    {
+                        List<MaterialSpan> column = Hybrid.Spans.Column(x, z);
+                        if (column.Count == 0) continue;
+                        lowest = Mathf.Min(lowest, column[column.Count - 1].TopMm);
+                        highest = Mathf.Max(highest, column[column.Count - 1].TopMm);
+                    }
+                }
+                if (highest != int.MinValue) { low = lowest - SpanGrid.ToMm(bite) - 1; high = highest + 1; }
+            }
+
+            Hybrid.Blocks.Watch(cx0, cz0, cx1, cz1, low, high);
+        }
+
+        /// <summary>Whether there is ground at a point. Ground nobody has dug is solid to its surface.</summary>
+        public bool SolidAt(Vector3 at)
+        {
+            int x, z;
+            ColumnAt(at.x, at.z, out x, out z);
+            if (!Hybrid.Spans.InBounds(x, z)) return false;
+
+            int mm = SpanGrid.ToMm(at.y);
+            return Hybrid.IsMaterialised(x, z) ? Hybrid.Spans.MaterialAt(x, z, mm) != 255
+                                               : mm > Hybrid.Spans.FloorMm && mm < Hybrid.SurfaceMmAt(x, z);
+        }
+
+        /// <summary>The block at a world point, from what it holds now.</summary>
+        public BlockMix BlockAt(Vector3 at)
+        {
+            int cx = Mathf.FloorToInt((at.x - Grid.Origin.x) / Grid.CellSize);
+            int cz = Mathf.FloorToInt((at.z - Grid.Origin.z) / Grid.CellSize);
+            return Hybrid.Blocks.At(cx, cz, GroundBlocks.LevelOf(SpanGrid.ToMm(at.y)));
         }
 
         // ---- soil and ore ----------------------------------------------------------------
@@ -698,7 +832,7 @@ namespace Terraform.Simulation
             var counts = new int[SpanMaterials.Count];
             for (int i = 0; i < _deposits.Count; i++) counts[_deposits[i].Material]++;
 
-            Debug.LogFormat("[TerrainWorld] {0} deposits in this world: {1} coal, {2} iron, {3} copper, {4} silver.",
+            Debug.LogFormat("[TerrainWorld] {0} veins in this world: {1} coal, {2} iron, {3} copper, {4} silver.",
                             _deposits.Count, counts[SpanMaterials.Coal], counts[SpanMaterials.Iron],
                             counts[SpanMaterials.Copper], counts[SpanMaterials.Silver]);
         }
@@ -729,8 +863,14 @@ namespace Terraform.Simulation
                 ? "underfoot"
                 : string.Format("{0:0} m {1}", distance, Compass(d.X - from.x, d.Z - from.z));
 
-            return string.Format("{0}  {1}, dig {2:0.0} m{3}",
-                                 SpanMaterials.Names[d.Material], where, dig, d.Outcrops ? "  (outcrops)" : "");
+            return string.Format("{0}  {1}, dig {2:0.0} m, then runs {3}{4}",
+                                 SpanMaterials.Names[d.Material], where, dig, HeadingName(d.Heading),
+                                 d.Outcrops ? "  (outcrops)" : "");
+        }
+
+        public static string HeadingName(float degrees)
+        {
+            return Compass(Mathf.Sin(degrees * Mathf.Deg2Rad), Mathf.Cos(degrees * Mathf.Deg2Rad));
         }
 
         static string Compass(float dx, float dz)

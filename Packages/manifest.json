@@ -1,5 +1,6 @@
 {
   "dependencies": {
+    "com.unity.recorder": "5.1.8",
     "com.unity.render-pipelines.universal": "17.7.0",
     "com.unity.test-framework": "1.9.0",
     "com.unity.modules.imgui": "1.0.0",

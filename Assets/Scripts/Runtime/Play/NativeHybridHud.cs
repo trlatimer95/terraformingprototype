@@ -23,7 +23,7 @@ namespace Terraform.Play
         float _fps;
 
         const float PanelWidth = 540f;
-        const float PanelHeight = 488f;
+        const float PanelHeight = 512f;
         const float Pad = 12f;
 
         static readonly Color LabelPlain = new Color(1f, 1f, 0.94f, 0.95f);
@@ -120,7 +120,7 @@ namespace Terraform.Play
                     Scene.Tool.BiteSize), _panel);
 
                 GUILayout.Label(Scene.Tool.Selective
-                    ? "Mining      <b>selective</b> - only the material aimed at   [T]"
+                    ? "Mining      <b>selective</b> - only the layer aimed at   [T]"
                     : "Mining      <b>everything</b> in the bite   [T]", _panel);
 
                 GUILayout.Label(string.Format(
@@ -128,10 +128,11 @@ namespace Terraform.Play
                     Scene.ColumnSize,
                     SpanMeshBuilder.Smooth ? "<b>smoothed</b>" : "<b>exact</b> - true cubes"), _panel);
 
-                GUILayout.Label(string.Format(
-                    "Ore         <b>{0}</b>   deposits every ~{1:0} m, coal shallow to silver deep",
-                    Scene.World.Hybrid.UseOreField ? "scattered" : "single body",
-                    Terraform.Core.OreField.CellMetres), _panel);
+                GUILayout.Label("This block  " + (Scene.Tool.HasTarget
+                    ? "<b>" + Scene.World.BlockAt(Scene.Tool.TargetInside).Describe(true) + "</b>"
+                    : "<i>nothing within reach</i>") + (Scene.ShowHeatmap ? "   [B hide ore]" : "   [B show ore]"), _panel);
+
+                GUILayout.Label("Carrying    <b>" + Scene.Tool.Pack + "</b>", _panel);
 
                 string nearest = Scene.NearestOreReport();
                 if (!string.IsNullOrEmpty(nearest))
@@ -225,8 +226,8 @@ namespace Terraform.Play
                                     plan.AtLevel, plan.Plots, plan.CutShovels, plan.FillShovels), _panel);
             }
 
-            GUILayout.Label(string.Format("Soil        <b>{0:0.##}</b> shovels in hand   one shovel is {1:0.##} m over a plot, {2:0.##} m^3",
-                tool.SoilUnits / shovel, shovel * HeightGrid.MetresPerUnit, Scene.World.ShovelVolume), _panel);
+            GUILayout.Label(string.Format("Carrying    <b>{0}</b>   a shovel is {1} units, {2:0.##} m^3",
+                tool.Pack, shovel * GroundBlocks.UnitsPerHeightUnit, Scene.World.ShovelVolume), _panel);
 
             GUILayout.Label(tool.HasTarget
                 ? string.Format("Aiming at   plot <b>{0}, {1}</b> at <b>{2:0.00} m</b>", tool.TargetVx, tool.TargetVz, tool.TargetVertexHeight)
@@ -268,7 +269,7 @@ namespace Terraform.Play
                 ? "<b>LMB</b> raise   <b>RMB</b> lower   <b>1</b> sculpt   <b>2</b> level   <b>wheel</b> size   <b>F</b> lock level   " +
                   "<b>Z</b> undo   <b>Tab</b> heights   <b>G</b> grid   <b>M</b> mine"
                 : "<b>LMB</b> dig   <b>T</b> selective   <b>-/=</b> bite   <b>C</b> column   " +
-                  "<b>V</b> rock   <b>K</b> footprint   <b>O</b> ore   <b>M</b> terraform";
+                  "<b>V</b> rock   <b>K</b> footprint   <b>B</b> show ore   <b>O</b> next vein   <b>M</b> terraform";
 
             keys += "   <b>H</b> view   <b>L</b> sky   <b>[ ]</b> LOD   <b>F1</b> panel";
 
