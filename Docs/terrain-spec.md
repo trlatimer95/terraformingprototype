@@ -201,7 +201,11 @@ The server can work out the full contents of any block. Players learn it in thre
 
 ### 5.4 Storage
 
-Untouched blocks are calculated from the seed, never stored. A block is saved once its contents
+**Every vein is laid once, when the world is created, and saved as its ore map.** Its ore, path and
+richness never change afterwards, whoever plays, however often the server restarts, and whatever
+happens to the ground above. A server refuses to start on a damaged ore map rather than lay new veins.
+
+Untouched blocks are worked out from that ore map, never stored. A block is saved once its contents
 change. Dropped soil keeps its material, so filling a hole with sand leaves sand.
 
 ### 5.5 What is built
@@ -225,7 +229,8 @@ change. Dropped soil keeps its material, so filling a hole with sand leaves sand
 
 ## 6. One action, start to finish
 
-Every shovel and swing takes the same path on the server:
+Every shovel and swing takes the same path on the server. `DigServer` does this now, except for tool,
+stamina, claims, inventory space, tool wear, and step 4:
 
 1. **Request:** player, tool, position, action, and a request number.
 2. **Check:** reach, line of sight, tool, stamina, pace, claims, then ground rules, then
@@ -254,7 +259,7 @@ A repeated request number returns the first result and does nothing else.
 
 | Stored | How |
 | --- | --- |
-| World | Generator version, seed, base map |
+| World | Ore map (built, about 2.6 MB for 4 km); base map name and fingerprint |
 | Region snapshot | Changed plot heights, columns and blocks; stability; version |
 | Region log | Changes since the snapshot |
 
@@ -262,8 +267,11 @@ A repeated request number returns the first result and does nothing else.
 - Snapshots are written in the background, to a new file which is then swapped in.
 - Loading is snapshot plus newer log entries.
 - Ground and inventory changes from one action are saved together.
-- Saved files carry a format version. Changing the ore generator must not change existing worlds,
-  so the generator version is saved too.
+- Saved files carry a format version. Changing the ore generator cannot change existing worlds,
+  because they keep the veins they were made with.
+- A vein's depth is measured from the top of the rock. If a map update raises or lowers ground nobody
+  has dug, the veins under it move up or down with it. Stage 3 of the server test settles whether to
+  allow that or keep the original rock height too.
 
 ## 9. Targets
 

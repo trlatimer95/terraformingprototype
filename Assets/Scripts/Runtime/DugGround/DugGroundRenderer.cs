@@ -80,6 +80,9 @@ namespace Terraform.View
             _materials = materials;
             SpanMeshBuilder.Surface = world.Hybrid;
             SpanMeshBuilder.Skin = world.Hybrid.Blocks;
+
+            // Nothing here is ever drawn without a graphics card, only stood on.
+            SpanMeshBuilder.CollisionOnly = SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null;
         }
 
         void OnDestroy()
@@ -87,6 +90,7 @@ namespace Terraform.View
             if (_world == null || SpanMeshBuilder.Surface != _world.Hybrid) return;
             SpanMeshBuilder.Surface = null;
             SpanMeshBuilder.Skin = null;
+            SpanMeshBuilder.CollisionOnly = false;
         }
 
         // ---- building ------------------------------------------------------------------------
@@ -94,10 +98,17 @@ namespace Terraform.View
         /// <summary>Rebuild every brick the world has marked dirty, in detailed tiles; register the rest.</summary>
         public void Flush()
         {
+            Flush(Hybrid.Dirty);
+            Hybrid.ClearDirty();
+        }
+
+        /// <summary>Rebuild these bricks, for a server that gathers a whole update's changes first.</summary>
+        public void Flush(IEnumerable<int> bricks)
+        {
             BuildMs = CookMs = 0f;
             EditBricks = 0;
 
-            foreach (int index in Hybrid.Dirty)
+            foreach (int index in bricks)
             {
                 int bx = index % Hybrid.BricksX;
                 int bz = index / Hybrid.BricksX;
@@ -117,8 +128,6 @@ namespace Terraform.View
                 CookMs += cook;
                 EditBricks++;
             }
-
-            Hybrid.ClearDirty();
 
             Triangles = 0;
             foreach (Brick brick in _bricks.Values) Triangles += brick.Triangles;

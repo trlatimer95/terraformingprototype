@@ -83,6 +83,30 @@ namespace Terraform.Core
             return vx >= 0 && vz >= 0 && vx < VertsX && vz < VertsZ;
         }
 
+        /// <summary>What each changed vertex stood at when tracking began. Null until it does.</summary>
+        System.Collections.Generic.Dictionary<int, ushort> _original;
+
+        /// <summary>
+        /// Remember, from here on, which vertices differ from how the ground stands now. A save or a
+        /// joining player then needs only those, never the whole map.
+        /// </summary>
+        public void TrackChanges() { _original = new System.Collections.Generic.Dictionary<int, ushort>(); }
+
+        public int ChangedVertices { get { return _original == null ? 0 : _original.Count; } }
+
+        /// <summary>Changed vertices by index, row by row, with the height each had originally.</summary>
+        public System.Collections.Generic.IEnumerable<System.Collections.Generic.KeyValuePair<int, ushort>> Changed
+        {
+            get { return _original ?? new System.Collections.Generic.Dictionary<int, ushort>(); }
+        }
+
+        void Note(int i, ushort old, ushort now)
+        {
+            ushort original;
+            if (!_original.TryGetValue(i, out original)) _original[i] = old;
+            else if (original == now) _original.Remove(i);
+        }
+
         int Index(int vx, int vz) { return vz * VertsX + vx; }
 
         public ushort GetRaw(int vx, int vz) { return _heights[Index(vx, vz)]; }
@@ -90,7 +114,9 @@ namespace Terraform.Core
 
         public void SetRaw(int vx, int vz, ushort raw)
         {
-            _heights[Index(vx, vz)] = raw;
+            int i = Index(vx, vz);
+            if (_original != null && _heights[i] != raw) Note(i, _heights[i], raw);
+            _heights[i] = raw;
             Version++;
         }
 

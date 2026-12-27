@@ -276,6 +276,7 @@ namespace Terraform.Play
         void BuildSurface()
         {
             var watch = System.Diagnostics.Stopwatch.StartNew();
+            _ore = null;   // new ground, new veins
 
             if (!LoadBake())
             {
@@ -389,6 +390,7 @@ namespace Terraform.Play
             _bake = bake;
             _bakeData = bake.Load(SurfaceDressing.HasGraphics);
             _grid = _bakeData.BuildGrid();
+            MapFingerprint = Argument("-worldSave") != null ? _bakeData.Fingerprint() : 0UL;
 
             WorldMetres = _bakeData.SpanX;
             CellSize = _bakeData.CellSize;
@@ -484,7 +486,7 @@ namespace Terraform.Play
             DemoMine.PlaceOreBody(World, site);
             long bodyMs = watch.ElapsedMilliseconds;
 
-            World.BuildOreField();
+            SettleOre();
             long fieldMs = watch.ElapsedMilliseconds;
 
             World.FindDeposits();
@@ -511,6 +513,85 @@ namespace Terraform.Play
             World.CheckSeam();
             DugGround.Flush();
             DugGround.SyncAllHoles();
+        }
+
+        /// <summary>This world's veins, laid once. Kept across a rebuild of the underground.</summary>
+        OreField _ore;
+
+        /// <summary>
+        /// Lay the veins the first time this world is made, and use those same ones ever after.
+        ///
+        /// With -worldSave FOLDER they are kept there: a new folder gets a private random seed (or
+        /// -oreSeed N) and a file, and every later start reads the file and never lays them again.
+        /// </summary>
+        void SettleOre()
+        {
+            string folder = Argument("-worldSave");
+            string path = folder == null ? null : System.IO.Path.Combine(folder, "ore.map");
+
+            if (_ore == null && path != null && System.IO.File.Exists(path))
+            {
+                // A damaged file stops the server. Laying new veins over a world in play would be worse.
+                string map;
+                ulong fingerprint;
+                try
+                {
+                    using (var file = System.IO.File.OpenRead(path)) _ore = OreField.Read(file, out map, out fingerprint);
+                }
+                catch (System.Exception e)
+                {
+                    Debug.LogErrorFormat("[NativeHybrid] the ore map {0} cannot be read, so this world will not start: {1}", path, e.Message);
+                    Application.Quit(2);
+                    throw;
+                }
+                Debug.LogFormat("[NativeHybrid] ore: {0} veins read from {1}", _ore.Veins, path);
+
+                if (map != MapName || fingerprint != MapFingerprint)
+                    Debug.LogWarningFormat("[NativeHybrid] the ore was laid in map '{0}' ({1:x16}) and this is '{2}' ({3:x16}). The veins stay as they were.",
+                                           map, fingerprint, MapName, MapFingerprint);
+            }
+
+            if (_ore != null)
+            {
+                World.UseOre(_ore);
+                return;
+            }
+
+            if (path != null)
+            {
+                uint chosen;
+                World.Settings.OreSeed = uint.TryParse(Argument("-oreSeed"), out chosen) && chosen != 0u ? chosen : PrivateSeed();
+            }
+
+            World.BuildOreField();
+            _ore = World.Hybrid.Ore;
+            if (path == null) return;
+
+            // Written beside, then moved into place, so a crash cannot leave half a file under the real name.
+            System.IO.Directory.CreateDirectory(folder);
+            string part = path + ".part";
+            using (var file = System.IO.File.Create(part)) _ore.Write(file, MapName, MapFingerprint);
+            System.IO.File.Move(part, path);
+            Debug.LogFormat("[NativeHybrid] ore: {0} veins laid and saved to {1}", _ore.Veins, path);
+        }
+
+        /// <summary>Which map the ground came from, and which version of it.</summary>
+        public string MapName { get { return _bake != null ? _bake.name : "live"; } }
+        public ulong MapFingerprint { get; private set; }
+
+        static uint PrivateSeed()
+        {
+            var bytes = new byte[4];
+            using (var random = System.Security.Cryptography.RandomNumberGenerator.Create()) random.GetBytes(bytes);
+            uint seed = System.BitConverter.ToUInt32(bytes, 0);
+            return seed == 0u ? 1u : seed;
+        }
+
+        static string Argument(string name)
+        {
+            string[] args = System.Environment.GetCommandLineArgs();
+            int i = System.Array.IndexOf(args, name);
+            return i >= 0 && i + 1 < args.Length ? args[i + 1] : null;
         }
 
         /// <summary>A Player Spawn in this scene, else the baked world's, else none (the demo mine views).</summary>

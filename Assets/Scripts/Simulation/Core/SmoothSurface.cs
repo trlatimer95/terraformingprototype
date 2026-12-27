@@ -118,6 +118,8 @@ namespace Terraform.Core
             float u = fx - sx, v = fz - sz;
 
             float a = SampleMetres(g, sx, sz, detail);
+            if (u == 0f && v == 0f) return a;   // on a sample, as every wall corner is
+
             float b = SampleMetres(g, sx + 1, sz, detail);
             float c = SampleMetres(g, sx + 1, sz + 1, detail);
             float d = SampleMetres(g, sx, sz + 1, detail);

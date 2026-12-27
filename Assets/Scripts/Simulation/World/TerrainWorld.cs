@@ -38,6 +38,9 @@ namespace Terraform.Simulation
         /// <summary>Zero means roll a fresh seed.</summary>
         public uint OreSeed = 20260909u;
 
+        /// <summary>Surface edits that can be taken back. A server shared by many players keeps one, for its own refusals.</summary>
+        public int UndoSteps = 100;
+
         /// <summary>Words looked for in painted layer names, one per span material.</summary>
         public string TopsoilMatch = "grass";
         public string SubsoilMatch = "sand";
@@ -151,6 +154,7 @@ namespace Terraform.Simulation
         {
             Grid = grid;
             Settings = settings;
+            _log.Limit = settings.UndoSteps;
 
             Hybrid = new HybridWorld(GroundFor(grid, settings.SurfaceDetail), settings.ColumnSize,
                                      Mathf.Max(1, Mathf.RoundToInt(settings.BrickMetres / settings.CellSize)),
@@ -694,6 +698,22 @@ namespace Terraform.Simulation
             return result;
         }
 
+        /// <summary>
+        /// Where a pick's cut goes for the ground it was aimed at: a little into it, and squared onto
+        /// the cell when asked. Shared by the player's tool and the server, so they cut the same rock.
+        /// </summary>
+        public void PlanSwing(Vector3 aimed, Vector3 direction, float bite, bool squareToCells, out Vector3 at, out float footprint)
+        {
+            at = aimed + direction * (bite * 0.35f);
+            footprint = bite;
+
+            int cx, cz;
+            if (!squareToCells || !InteractionCellAt(aimed, out cx, out cz)) return;
+            at.x = Grid.Origin.x + (cx + 0.5f) * CellSize;
+            at.z = Grid.Origin.z + (cz + 0.5f) * CellSize;
+            footprint = CellSize;
+        }
+
         /// <summary>Note the blocks a swing can reach. Ground is stored first, as the swing itself would.</summary>
         void WatchSwing(Vector3 at, float footprint, float bite, bool fromSurface)
         {
@@ -786,7 +806,7 @@ namespace Terraform.Simulation
         }
 
         /// <summary>
-        /// Build the deposit field. Elevation is normalised across this world, so "high ground"
+        /// Lay every vein, once, when a world is created. Elevation is normalised across this world, so "high ground"
         /// means high for here whether the terrain sits at four metres or four hundred.
         /// </summary>
         public void BuildOreField()
@@ -815,8 +835,15 @@ namespace Terraform.Simulation
                 },
                 seed);
 
+            // Settled before anyone can dig, because the ground decides which ore each vein holds.
+            Hybrid.Ore.Freeze(Grid.Origin.x, Grid.Origin.z,
+                              Grid.Origin.x + Grid.CellsX * Grid.CellSize, Grid.Origin.z + Grid.CellsZ * Grid.CellSize);
+
             Debug.LogFormat("[TerrainWorld] ore field seed {0}, terrain {1:0.0} m to {2:0.0} m", seed, lowest, highest);
         }
+
+        /// <summary>Use veins laid earlier: a saved world's, or this one's from before its underground was rebuilt.</summary>
+        public void UseOre(OreField ore) { Hybrid.Ore = ore; }
 
         /// <summary>Every deposit inside this world, nearest the middle first.</summary>
         public void FindDeposits()

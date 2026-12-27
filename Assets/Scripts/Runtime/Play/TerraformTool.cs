@@ -441,19 +441,9 @@ namespace Terraform.Play
 
             float bite = BiteSize;
             Vector3 aimed = SolidAt(hit, ray.direction);
-            Vector3 at = aimed + ray.direction * (bite * 0.35f);
-            float footprint = bite;
-
-            if (SquareToCells)
-            {
-                int scx, scz;
-                if (_world.InteractionCellAt(aimed, out scx, out scz))
-                {
-                    at.x = _world.Grid.Origin.x + (scx + 0.5f) * _world.CellSize;
-                    at.z = _world.Grid.Origin.z + (scz + 0.5f) * _world.CellSize;
-                    footprint = _world.CellSize;
-                }
-            }
+            Vector3 at;
+            float footprint;
+            _world.PlanSwing(aimed, ray.direction, bite, SquareToCells, out at, out footprint);
 
             // A swing that hit the terrain came from above; one that hit a brick is already underground.
             bool fromSurface = _surface.OwnsCollider(hit.collider);

@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using UnityEngine;
 
 namespace Terraform.Core
 {
@@ -11,6 +12,9 @@ namespace Terraform.Core
     {
         readonly List<ITerrainCommand> _done = new List<ITerrainCommand>();
         readonly List<ITerrainCommand> _undone = new List<ITerrainCommand>();
+
+        /// <summary>Most commands kept for undo. A server needs only the one it may have to refuse.</summary>
+        public int Limit = 100;
 
         public int DoneCount { get { return _done.Count; } }
         public int UndoneCount { get { return _undone.Count; } }
@@ -29,6 +33,7 @@ namespace Terraform.Core
 
             cmd.Apply(grid);
             _done.Add(cmd);
+            while (_done.Count > Mathf.Max(1, Limit)) _done.RemoveAt(0);
             _undone.Clear();          // new work invalidates the redo branch
             NetVolume += cmd.SignedVolume;
             LastDescription = cmd.Describe();

@@ -1,6 +1,6 @@
 # Server test plan: 100 players on the 4 km world
 
-**Status:** draft for review, 27 December 2026. Only the baseline in section 2 has been run.
+**Status:** stage 1 passed, 27 December 2026. Stages 2 to 5 have not been started.
 
 **The question:** can this ground, dug by 100 players on one dedicated server, stay fast, identical
 for everyone, and safe on disk? The answer decides the engine and the ground design before a game is
@@ -40,12 +40,13 @@ action every 2 to 3 seconds each, and an 11-swing tunnel about once a minute.
   reach. Real players waste fewer clicks, so later stages must report successful actions.
 - These runs lasted about a minute. They say nothing about long uptime.
 
-The load tool, `ServerLoad.cs`, predates the shovel: it counts most successful shovel actions as
-refused, and so undercounts finished tunnels. The outcomes above were recounted from its messages.
+The load tool, `ServerLoad.cs`, predated the shovel and counted most successful shovel actions as
+refused. The outcomes above were recounted from its messages. Stage 1 repaired it.
 
-## 3. What has to change first
+## 3. What had to change first
 
-Found by reading the code. Each would spoil the test or a real server.
+Found by reading the code. Each would have spoiled the test or a real server. **All six are done**; see
+the stage 1 result.
 
 | Today | Needed |
 | --- | --- |
@@ -68,6 +69,33 @@ Make the changes in section 3 and repair the load tool. No networking.
 - Existing tests pass, and digging results match those from before the change.
 - Digging takes under 2 ms average and 6 ms for 99 in 100 updates, with 100 players crowded *(tune)*.
 - No update spends over 16 ms on digging, or the cause of each one that does is known.
+
+**Result: passed.** Same PC and build type as section 2, on uncommitted work based on `a8aed25`. The
+crowded case ran for five minutes with three seeds, because its cost grows as one spot fills with mines.
+Seeds 2 and 3 ran side by side.
+
+| 100 players | Average | 99 in 100 under | Most in one update |
+| --- | --- | --- | --- |
+| Limit | 2 ms | 6 ms | 16 ms |
+| Within 20 m, 5 minutes, worst of 3 seeds | 1.40 ms | 5.1 ms | 11.9 ms |
+| The same, last minute only | 1.56 ms | 5.9 ms | 8.7 ms |
+| Spread out, 1 minute | 0.74 ms | 2.6 ms | 12.2 ms |
+
+- **The crowded margin is thin.** By the fifth minute it was just inside the limit and still creeping up.
+  Stage 5 has to show whether it levels off.
+- The cost is rebuilding mine walls, about three quarters of the crowded work. Servers now build walls
+  for collision only, and look each column up once. If more is needed, spread rebuilds over updates.
+- The largest updates came in the first two seconds after launch, the first time each piece of code ran.
+  A real server should warm up before letting players in.
+- The 23.5 ms and 51 ms updates in the baseline did not come back. Their cause was never identified.
+- Every finished tunnel had a floor where the rules say it should be, 1,461 across the three seeds.
+- About 15 to 17% of crowded requests were refused, nearly all of them shovelling at the edge of a mine.
+
+What was built: `DigServer` (checks reach, line of sight and pace, answers repeats once, moves the
+material), `ServerGround` (collision once per update), a saved ore map (`-worldSave FOLDER`), a map
+fingerprint, changed-plot tracking and a one-step undo list for servers.
+
+Not tried: starting a saved world on a changed map. It should log a warning and keep its veins.
 
 ### Stage 2: 100 player bodies
 

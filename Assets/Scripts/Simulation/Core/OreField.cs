@@ -1,4 +1,6 @@
 using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
 using UnityEngine;
 using Terraform.Span;
 
@@ -16,11 +18,14 @@ namespace Terraform.Core
     ///
     /// **The seed is the secret, not a table.** A field anyone can evaluate is a field anyone
     /// can read the answers out of, which turns prospecting into a lookup for whoever is
-    /// willing to run the arithmetic offline. Generating a private seed once, when a world is
-    /// created, and never sending it to a client closes that without storing a deposit list:
-    /// the server regenerates any deposit on demand, clients learn where ore is only by
-    /// exposing it, and persistence is one integer rather than a table that has to be
-    /// replicated, versioned and migrated.
+    /// willing to run the arithmetic offline. A private seed is rolled once, when a world is
+    /// created, and neither it nor the veins it made are ever sent to a client, which learns where
+    /// ore is only by exposing it.
+    ///
+    /// **Every vein is laid when the world is created, and never again.** Which ore a vein holds is
+    /// read from the ground, and players move the ground: working veins out afresh on each load could
+    /// turn iron into silver. So <see cref="Freeze"/> lays them all at once, a server writes them down
+    /// with <see cref="Write"/>, and from then on the ground and the rules here have no say in them.
     ///
     /// It cannot stop a client adding ore either way -- the span store is server state and
     /// mining is a server-validated edit -- so what the seed protects is knowledge, not
@@ -64,7 +69,8 @@ namespace Terraform.Core
         /// </summary>
         public readonly uint Seed;
 
-        readonly Probe _probe;
+        Probe _probe;
+        bool _frozen;
         readonly Dictionary<long, Deposit> _cache = new Dictionary<long, Deposit>();
 
         public OreField(Probe probe, uint seed)
@@ -72,6 +78,117 @@ namespace Terraform.Core
             _probe = probe;
             Seed = seed == 0u ? 1u : seed;
         }
+
+        /// <summary>Whether the veins are settled. Nothing about the ground can change them after that.</summary>
+        public bool Frozen { get { return _frozen; } }
+
+        /// <summary>Veins on record. Only complete once frozen.</summary>
+        public int Veins
+        {
+            get
+            {
+                int n = 0;
+                foreach (Deposit d in _cache.Values) if (d.Exists) n++;
+                return n;
+            }
+        }
+
+        /// <summary>Lay every vein that can reach a world rectangle now, and stop reading the ground.</summary>
+        public void Freeze(float minX, float minZ, float maxX, float maxZ)
+        {
+            if (_frozen) return;
+
+            // One lattice cell further than the world: GradesAt looks in the neighbours too.
+            int cx1 = Mathf.FloorToInt(maxX / CellMetres) + 1, cz1 = Mathf.FloorToInt(maxZ / CellMetres) + 1;
+            for (int cz = Mathf.FloorToInt(minZ / CellMetres) - 1; cz <= cz1; cz++)
+                for (int cx = Mathf.FloorToInt(minX / CellMetres) - 1; cx <= cx1; cx++) At(cx, cz);
+
+            _frozen = true;
+            _probe = null;
+        }
+
+        // ---- file ---------------------------------------------------------------------------
+
+        const int Magic = 0x4F524654;   // "TFRO"
+        const int FileVersion = 1;
+
+        /// <summary>
+        /// Every vein, and which map they were laid in. Server only: this is the answer sheet.
+        /// </summary>
+        public void Write(Stream output, string map, ulong mapFingerprint)
+        {
+            if (!_frozen) throw new System.InvalidOperationException("the veins are not settled yet");
+
+            using (var deflate = new DeflateStream(output, System.IO.Compression.CompressionLevel.Optimal, true))
+            using (var w = new BinaryWriter(deflate))
+            {
+                w.Write(Magic);
+                w.Write(FileVersion);
+                w.Write(map ?? string.Empty);
+                w.Write(mapFingerprint);
+                w.Write(Seed);
+                w.Write(Veins);
+
+                foreach (KeyValuePair<long, Deposit> pair in _cache)
+                {
+                    Deposit d = pair.Value;
+                    if (!d.Exists) continue;
+
+                    w.Write(pair.Key);
+                    w.Write(d.Material);
+                    w.Write(d.Outcrops);
+                    w.Write(d.X); w.Write(d.Z); w.Write(d.Bound);
+                    w.Write((byte)d.From.Length);
+                    for (int i = 0; i < d.From.Length; i++)
+                    {
+                        WritePoint(w, d.From[i]); WritePoint(w, d.To[i]);
+                        w.Write(d.FromWidth[i]); w.Write(d.ToWidth[i]);
+                    }
+                }
+
+                w.Write(Magic);   // so a file cut short is noticed
+            }
+        }
+
+        /// <summary>Read veins back exactly as they were laid.</summary>
+        public static OreField Read(Stream input, out string map, out ulong mapFingerprint)
+        {
+            using (var deflate = new DeflateStream(input, CompressionMode.Decompress, true))
+            using (var r = new BinaryReader(deflate))
+            {
+                if (r.ReadInt32() != Magic) throw new InvalidDataException("not an ore map");
+                int version = r.ReadInt32();
+                if (version != FileVersion) throw new InvalidDataException("ore map version " + version + ", expected " + FileVersion);
+
+                map = r.ReadString();
+                mapFingerprint = r.ReadUInt64();
+                var field = new OreField(null, r.ReadUInt32()) { _frozen = true };
+
+                int veins = r.ReadInt32();
+                for (int v = 0; v < veins; v++)
+                {
+                    long key = r.ReadInt64();
+                    var d = new Deposit { Exists = true, Material = r.ReadByte(), Outcrops = r.ReadBoolean() };
+                    d.X = r.ReadSingle(); d.Z = r.ReadSingle(); d.Bound = r.ReadSingle();
+
+                    int n = r.ReadByte();
+                    d.From = new Vector3[n]; d.To = new Vector3[n];
+                    d.FromWidth = new float[n]; d.ToWidth = new float[n];
+                    for (int i = 0; i < n; i++)
+                    {
+                        d.From[i] = ReadPoint(r); d.To[i] = ReadPoint(r);
+                        d.FromWidth[i] = r.ReadSingle(); d.ToWidth[i] = r.ReadSingle();
+                    }
+                    field._cache[key] = d;
+                }
+
+                if (r.ReadInt32() != Magic) throw new InvalidDataException("the ore map is damaged");
+                return field;
+            }
+        }
+
+        static void WritePoint(BinaryWriter w, Vector3 p) { w.Write(p.x); w.Write(p.y); w.Write(p.z); }
+        static Vector3 ReadPoint(BinaryReader r) { return new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle()); }
 
         struct Deposit
         {
@@ -234,6 +351,7 @@ namespace Terraform.Core
 
             Deposit cached;
             if (_cache.TryGetValue(key, out cached)) return cached;
+            if (_frozen) return new Deposit();   // off the edge of the world, or no vein here
 
             Deposit d = Build(cx, cz);
             _cache[key] = d;

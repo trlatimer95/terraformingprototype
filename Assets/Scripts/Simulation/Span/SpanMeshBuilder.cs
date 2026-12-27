@@ -89,9 +89,15 @@ namespace Terraform.Span
         /// <summary>Set to show what blocks hold on cut faces. Null draws each layer as itself.</summary>
         public static IBlockSkin Skin;
 
+        /// <summary>
+        /// Build only what physics needs: the same surface in one piece, with no ore looks, normals or
+        /// texture coordinates. For a server, which rebuilds walls all day and never draws one.
+        /// </summary>
+        public static bool CollisionOnly;
+
         static byte Look(int cx, int cz, int mm, byte material)
         {
-            return Skin == null ? material : Skin.SlotAt(cx, cz, mm, material);
+            return Skin == null || CollisionOnly ? material : Skin.SlotAt(cx, cz, mm, material);
         }
 
         public static bool Smooth = true;
@@ -171,6 +177,36 @@ namespace Terraform.Span
             for (int i = 0; i < Tris.Length; i++) Tris[i] = new List<int>();
         }
 
+        // ---- lookups ----------------------------------------------------------------------
+
+        // One brick asks for the same few columns dozens of times each, through a dictionary holding every
+        // column in the world. They cannot change while it is being built, so each is looked up once.
+        const int Border = 2;
+        static int _cx0, _cz0, _cw, _ch;
+        static List<MaterialSpan>[] _spans = new List<MaterialSpan>[0];
+        static int[] _tops = new int[0];
+
+        static void Remember(SpanGrid grid, int x0, int z0, int w, int h)
+        {
+            _cx0 = x0; _cz0 = z0; _cw = w; _ch = h;
+            if (_spans.Length < w * h)
+            {
+                _spans = new List<MaterialSpan>[w * h];
+                _tops = new int[w * h];
+            }
+
+            for (int j = 0; j < h; j++)
+                for (int i = 0; i < w; i++)
+                {
+                    int cx = x0 + i, cz = z0 + j, k = j * w + i;
+                    _spans[k] = grid.InBounds(cx, cz) ? grid.Column(cx, cz) : null;
+                    _tops[k] = Surface == null ? int.MinValue : Surface.TopMm(cx, cz);
+                }
+        }
+
+        static List<MaterialSpan> Column(SpanGrid grid, int cx, int cz) { return _spans[(cz - _cz0) * _cw + cx - _cx0]; }
+        static int TopMm(int cx, int cz) { return _tops[(cz - _cz0) * _cw + cx - _cx0]; }
+
         /// <summary>
         /// Build one brick. Columns outside [x0,x0+w) x [z0,z0+h) are read for side-face
         /// culling and corner smoothing but never contribute geometry -- that read-only halo
@@ -186,6 +222,8 @@ namespace Terraform.Span
 
             UvOrigin = localOrigin;
 
+            Remember(grid, x0 - Border, z0 - Border, w + 2 * Border, h + 2 * Border);
+
             float size = grid.ColumnSize;
 
             SmoothThresholdMm = Mathf.RoundToInt(
@@ -197,7 +235,7 @@ namespace Terraform.Span
                 {
                     if (!grid.InBounds(cx, cz)) continue;
 
-                    List<MaterialSpan> column = grid.Column(cx, cz);
+                    List<MaterialSpan> column = Column(grid, cx, cz);
                     if (column.Count == 0) continue;
 
                     float wx = grid.WorldX(cx) - localOrigin.x;
@@ -224,7 +262,7 @@ namespace Terraform.Span
                         // should look; the ground above it is not ours to restyle, and
                         // letting exact mode flatten it would open the seam along every
                         // opening the moment somebody turned smoothing off.
-                        bool ownSurface = Surface != null && Surface.TopMm(cx, cz) == s.TopMm;
+                        bool ownSurface = Surface != null && TopMm(cx, cz) == s.TopMm;
 
                         if (!solidAbove && (Smooth || ownSurface))
                         {
@@ -235,7 +273,7 @@ namespace Terraform.Span
                         }
 
                         bool swap = Surface != null
-                                 && Surface.TopMm(cx, cz) == s.TopMm
+                                 && TopMm(cx, cz) == s.TopMm
                                  && Surface.SwapCapDiagonal(cx, cz);
 
                         if (!solidAbove)
@@ -285,6 +323,15 @@ namespace Terraform.Span
                 : UnityEngine.Rendering.IndexFormat.UInt16;
 
             mesh.SetVertices(Verts);
+
+            if (CollisionOnly)
+            {
+                mesh.subMeshCount = 1;
+                mesh.SetTriangles(Tris[0], 0, false);
+                mesh.RecalculateBounds();
+                return;
+            }
+
             mesh.SetNormals(Normals);
             mesh.SetUVs(0, Uvs);
 
@@ -318,7 +365,7 @@ namespace Terraform.Span
             // A cap at the surface is not this mesher's to shape. Deferring here rather than
             // at the call sites covers both places a top matters -- the cap itself, and the
             // foot of a neighbouring wall that has to land on it -- from one line.
-            if (Surface != null && Surface.TopMm(cx, cz) == ownTopMm)
+            if (Surface != null && TopMm(cx, cz) == ownTopMm)
                 return Surface.CornerMetres(cx, cz, dx, dz) - localY;
 
             int n = 0;
@@ -333,7 +380,7 @@ namespace Terraform.Span
                     if (nx == cx && nz == cz) { Gathered[n++] = ownTopMm; continue; }
                     if (!grid.InBounds(nx, nz)) continue;
 
-                    int top = NearestOpenTop(grid.Column(nx, nz), ownTopMm);
+                    int top = NearestOpenTop(Column(grid, nx, nz), ownTopMm);
                     if (top != int.MinValue) Gathered[n++] = top;
                 }
             }
@@ -388,7 +435,7 @@ namespace Terraform.Span
                     if (nx == cx && nz == cz) { Gathered[n++] = ownBottomMm; continue; }
                     if (!grid.InBounds(nx, nz)) continue;
 
-                    int b = NearestOpenBottom(grid.Column(nx, nz), ownBottomMm);
+                    int b = NearestOpenBottom(Column(grid, nx, nz), ownBottomMm);
                     if (b != int.MinValue) Gathered[n++] = b;
                 }
             }
@@ -477,6 +524,14 @@ namespace Terraform.Span
             // skinned like the terrain rather than like the soil underneath it.
             material = SpanMaterials.SurfaceSkin;
 
+            if (CollisionOnly)
+            {
+                // Same fold, no lighting. Quad finds the winding from which way is up.
+                if (swapDiagonal) Quad(b, a, d, c, Vector3.up, material);
+                else Quad(a, d, c, b, Vector3.up, material);
+                return;
+            }
+
             Vector3 na = Surface.CornerNormal(cx, cz, 0, 0);
             Vector3 nb = Surface.CornerNormal(cx, cz, 1, 0);
             Vector3 nc = Surface.CornerNormal(cx, cz, 1, 1);
@@ -516,6 +571,8 @@ namespace Terraform.Span
             int i = Verts.Count;
 
             Verts.Add(p0); Verts.Add(p1); Verts.Add(p2);
+            if (CollisionOnly) { AddTriangle(i, 0); return; }
+
             Normals.Add(n0); Normals.Add(n1); Normals.Add(n2);
 
             Uvs.Add(PlanarUv(p0, n0));
@@ -552,7 +609,7 @@ namespace Terraform.Span
             }
             else
             {
-                Subtract(grid.Column(nx, nz), s.BottomMm, s.TopMm, Exposed);
+                Subtract(Column(grid, nx, nz), s.BottomMm, s.TopMm, Exposed);
             }
 
             for (int i = 0; i < Exposed.Count; i++)
@@ -623,7 +680,7 @@ namespace Terraform.Span
 
                         // Same reason as the cap above: a wall whose foot lands on ground the
                         // surface owns has to meet that ground, in either mode.
-                        bool nSurface = Surface != null && Surface.TopMm(nx, nz) == nTop;
+                        bool nSurface = Surface != null && TopMm(nx, nz) == nTop;
 
                         if ((Smooth || nSurface) && grid.OpenTopNear(nx, nz, nTop) == nTop)
                         {
@@ -648,7 +705,7 @@ namespace Terraform.Span
                 var c = new Vector3(p1.x, botB, p1.y);
                 var d = new Vector3(p0.x, botA, p0.y);
 
-                if (Skin == null) Quad(a, b, c, d, outward, s.Material);
+                if (Skin == null || CollisionOnly) Quad(a, b, c, d, outward, s.Material);
                 else Wall(a, b, c, d, outward, s.Material, cx, cz, localY);
             }
         }
@@ -683,6 +740,12 @@ namespace Terraform.Span
             }
 
             Quad(a, b, c, d, outward, slot);
+        }
+
+        static void AddTriangle(int first, int slot)
+        {
+            List<int> tris = Tris[slot];
+            tris.Add(first); tris.Add(first + 1); tris.Add(first + 2);
         }
 
         /// <summary>[bottom,top) minus every solid interval the neighbouring column holds.</summary>
@@ -745,6 +808,8 @@ namespace Terraform.Span
             int i = Verts.Count;
 
             Verts.Add(p0); Verts.Add(p1); Verts.Add(p2);
+            if (CollisionOnly) { AddTriangle(i, 0); return; }
+
             Normals.Add(normal); Normals.Add(normal); Normals.Add(normal);
 
             Uvs.Add(PlanarUv(p0, normal));

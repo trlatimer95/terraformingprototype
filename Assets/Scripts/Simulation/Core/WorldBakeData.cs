@@ -109,6 +109,30 @@ namespace Terraform.Core
             return best < 0 ? NoLayer : (byte)best;
         }
 
+        /// <summary>
+        /// A number that changes whenever anything the simulation reads from this map does, so saved
+        /// ground can tell which version of the map it was made on.
+        /// </summary>
+        public ulong Fingerprint()
+        {
+            const ulong prime = 1099511628211UL;
+            ulong h = 14695981039346656037UL;
+            unchecked
+            {
+                h = (h ^ (ulong)CellsX) * prime;
+                h = (h ^ (ulong)CellsZ) * prime;
+                h = (h ^ (uint)BitConverter.SingleToInt32Bits(CellSize)) * prime;
+                for (int i = 0; i < Heights.Length; i++) h = (h ^ Heights[i]) * prime;
+                foreach (string name in LayerNames)
+                {
+                    foreach (char c in name) h = (h ^ c) * prime;
+                    h = (h ^ 0xFFFF) * prime;
+                }
+                if (Dominant != null) for (int i = 0; i < Dominant.Length; i++) h = (h ^ Dominant[i]) * prime;
+            }
+            return h;
+        }
+
         // ---- file ----------------------------------------------------------------------------------
 
         public void Write(Stream output)
