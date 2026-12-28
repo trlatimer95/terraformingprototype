@@ -58,13 +58,7 @@ namespace Terraform.Play
             go.layer = LayerMask.NameToLayer("Ignore Raycast");
             go.transform.SetParent(transform, false);
 
-            var cc = go.AddComponent<CharacterController>();
-            cc.height = 1.8f;
-            cc.radius = 0.3f;
-            cc.center = new Vector3(0f, 0.9f, 0f);
-            cc.slopeLimit = 55f;
-            cc.stepOffset = 0.45f;
-            cc.skinWidth = 0.02f;
+            PlayerBody.AddCapsule(go);
 
             Head = new GameObject("Head").transform;
             Head.SetParent(go.transform, false);

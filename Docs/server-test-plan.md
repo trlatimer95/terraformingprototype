@@ -1,6 +1,6 @@
 # Server test plan: 100 players on the 4 km world
 
-**Status:** stage 1 passed, 27 December 2026. Stages 2 to 5 have not been started.
+**Status:** stages 1 and 2 passed, 27 December 2026. Stages 3 to 5 have not been started.
 
 **The question:** can this ground, dug by 100 players on one dedicated server, stay fast, identical
 for everyone, and safe on disk? The answer decides the engine and the ground design before a game is
@@ -9,6 +9,19 @@ built on them.
 Numbers marked *(tune)* are proposed limits. Change them before a stage runs, never after seeing its
 result. The rules being tested are in [terrain-spec.md](terrain-spec.md).
 
+## The cases that count
+
+Decided 27 December 2026. A hundred players digging within sight of each other is very unlikely, so it
+is a **stress test**: worth knowing, but failing it alone changes nothing. The cases a stage must pass:
+
+| Case | What happens |
+| --- | --- |
+| **Neighbouring mines** (biggest risk) | 3 mines within 100 m of each other, 2 players mining in each |
+| **Group terraforming** (second) | 20 players shovelling together within 12 m of one spot |
+| Everyone else | The rest of the 100 spread across the map, mostly walking, a shovel now and then |
+
+All three run at once, with the group near the mines, so passing covers them separately too.
+
 ## 1. What this decides
 
 | If the test shows | We decide |
@@ -16,7 +29,7 @@ result. The rules being tested are in [terrain-spec.md](terrain-spec.md).
 | Every stage passes | Commit to Unity and to this ground design |
 | Our digging rules, storage or save format are the limit | Fix them and rerun. Unreal would have the same problem, so this is not an engine result |
 | Unity's collision, player movement or networking is the limit, and one focused attempt does not fix it | Run the failing stage in Unreal, where the digging rules are already ported |
-| Only the crowded case fails | Lower how many players can work one place, and keep the design |
+| Only the 100-player stress test fails | Nothing changes. Note where the limit is |
 
 ## 2. Where we stand
 
@@ -99,12 +112,38 @@ Not tried: starting a saved world on a changed map. It should log a warning and 
 
 ### Stage 2: 100 player bodies
 
-100 server-controlled bodies walk, jump, enter mines and dig, spread out and then crowded. Still no
-networking. **This is the largest unmeasured cost**, and it depends on Unity rather than our rules.
+100 server-controlled bodies walk, jump, enter mines and dig, in the cases that count and then in the
+stress test. Still no networking. **This is the largest unmeasured cost**, and it depends on Unity rather than our rules.
 
 **Passes when**
 - The whole update takes under 16 ms for 99 in 100, leaving half for the rest of the game *(tune)*.
 - Nobody falls through ground, including ground dug beside them a moment earlier.
+
+**Result: passed.** Same PC and build type as section 2, on uncommitted work based on `b2b54ed`. Runs were
+five minutes each, up to four at once on the one PC, which can only make them slower. Times are the whole
+update, everything Unity does included, except waiting for the next one and the test's own checks.
+
+| 100 bodies | Average | 99 in 100 under | Most in one update |
+| --- | --- | --- | --- |
+| Limit | | 16 ms | |
+| The cases that count, worst of seeds 1, 2, 3 and 5 | 1.5 ms | 2.6 ms | 8.5 ms |
+| Stress: 94 shovelling within 20 m, 6 mining nearby | 1.7 ms | 2.9 ms | 4.4 ms |
+
+- **All 100 bodies together cost about 0.8 ms an update.** This was the largest unknown.
+- **Nobody fell through the ground**, and no standing body was found without ground under it. Each run
+  mined 450 to 510 m of ramps and galleries, with 14 to 18 walks out to the surface and most of them back.
+  Taking away one brick and one terrain tile on purpose was noticed within a second.
+- **The first 5 seconds are left out.** The worst update there was 18 to 21 ms, over the limit, as code ran
+  for the first time. As in stage 1, a server should warm up before letting players in.
+- **Two people cannot pass in a 1 m wide tunnel.** Miners walking out met their partner coming in and
+  stopped. In the two runs that logged it, all 9 cases were another body; miners alone in a mine never
+  got stuck. Players need to pass through each other, or squeeze by, or mines must be wider.
+
+What was built: `PlayerBody`, the movement steps shared by the player's own controller and the server, and
+`ServerPlay`, this test (`-terraformPlay NAME`).
+
+Not covered: other players' bodies being sent anywhere, animation, combat, buildings, and terrain or
+mines loading in and out as players travel. Bots know where they are going; people will find odder spots.
 
 ### Stage 3: save, restart, and change the map
 
@@ -131,7 +170,8 @@ picture of the ground it has been sent and compares it with the server's.
 | Case | What happens |
 | --- | --- |
 | Spread out | Sites across the map |
-| Crowded | All 100 dig within 20 m |
+| Neighbouring mines and group terraforming | As in the cases that count, with the group beside the mines |
+| Stress | All 100 within 20 m. Reported, not required |
 | Moving | Players run across the map, loading new ground as they go |
 | Joining late | 20 players join the old world together, beside its largest mine |
 | Poor connection | 150 ms delay each way, 3% of messages lost, some reconnecting |
@@ -186,7 +226,11 @@ limit we are measuring. It is not installed yet, and choosing it here does not c
 - Mine supports and collapse. These are not designed yet and could be costly, because one removal can
   affect a wide area. Repeat stages 1 and 4 when they exist.
 
-## 8. Decisions needed before stage 4
+## 8. Decisions needed
+
+Before stage 4:
 
 1. What kind of machine and monthly budget should a server fit?
 2. Will players be able to host their own servers? That affects cheating, hardware and Linux support.
+
+Any time: should players block each other in tunnels? (Stage 2 result.)

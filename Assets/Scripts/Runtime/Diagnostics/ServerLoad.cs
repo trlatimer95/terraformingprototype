@@ -50,7 +50,7 @@ namespace Terraform.Play
         float _pace = 2.5f;
 
         /// <summary>Millisecond timings in 0.1 ms buckets up to 250 ms: percentiles without keeping every sample.</summary>
-        sealed class Histogram
+        internal sealed class Histogram
         {
             const float BucketMs = 0.1f;
             readonly int[] _buckets = new int[2500];
@@ -548,15 +548,15 @@ namespace Terraform.Play
 
         float Range(float min, float max) { return min + (float)_random.NextDouble() * (max - min); }
 
-        static string Arg(string[] args, string name)
+        internal static string Arg(string[] args, string name)
         {
             int i = System.Array.IndexOf(args, name);
             return i >= 0 && i + 1 < args.Length ? args[i + 1] : null;
         }
 
-        static int IntArg(string[] args, string name, int fallback) { int v; return int.TryParse(Arg(args, name), out v) ? v : fallback; }
+        internal static int IntArg(string[] args, string name, int fallback) { int v; return int.TryParse(Arg(args, name), out v) ? v : fallback; }
 
-        static float FloatArg(string[] args, string name, float fallback)
+        internal static float FloatArg(string[] args, string name, float fallback)
         {
             float v;
             return float.TryParse(Arg(args, name), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v) ? v : fallback;
@@ -581,7 +581,7 @@ namespace Terraform.Play
         [DllImport("kernel32.dll")]
         static extern System.IntPtr GetCurrentProcess();
 
-        static float WorkingSetMb()
+        internal static float WorkingSetMb()
         {
             ProcessMemoryCounters counters;
             if (!GetProcessMemoryInfo(GetCurrentProcess(), out counters, (uint)Marshal.SizeOf(typeof(ProcessMemoryCounters)))) return 0f;

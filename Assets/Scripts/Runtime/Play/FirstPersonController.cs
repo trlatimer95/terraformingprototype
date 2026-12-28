@@ -27,14 +27,13 @@ namespace Terraform.Play
         /// <summary>Largest rise the player is lifted over when ground is raised underfoot.</summary>
         public float MaxStandUpStep = 1.5f;
 
-        CharacterController _cc;
+        PlayerBody _body;
         float _yaw;
         float _pitch;
-        float _vy;
 
         void Awake()
         {
-            _cc = GetComponent<CharacterController>();
+            _body = new PlayerBody(GetComponent<CharacterController>());
         }
 
         /// <summary>
@@ -51,7 +50,6 @@ namespace Terraform.Play
         {
             if (Cursor.lockState == CursorLockMode.Locked) Look();
             Move();
-            ResolveGroundRise();
         }
 
         void Look()
@@ -68,43 +66,12 @@ namespace Terraform.Play
         void Move()
         {
             Vector3 wish = transform.right * InputCompat.MoveX + transform.forward * InputCompat.MoveZ;
-            if (wish.sqrMagnitude > 1f) wish.Normalize();
 
-            if (_cc.isGrounded)
-            {
-                if (_vy < 0f) _vy = -2f;                        // keep it pinned to slopes
-                if (InputCompat.Jump) _vy = JumpSpeed;
-            }
-
-            _vy += Gravity * Time.deltaTime;
-
-            float speed = InputCompat.Shift ? SprintSpeed : WalkSpeed;
-            _cc.Move((wish * speed + Vector3.up * _vy) * Time.deltaTime);
-        }
-
-        /// <summary>
-        /// Raising the ground under your own feet is the first thing anyone tries. The
-        /// mesh moves but the capsule does not, so without this the controller ends up
-        /// embedded in the terrain and jitters. Lift, never drop -- falling is gravity's job.
-        /// </summary>
-        void ResolveGroundRise()
-        {
-            if (TerrainCollider == null) return;
-
-            float probeHeight = MaxStandUpStep + 0.5f;
-            var ray = new Ray(transform.position + Vector3.up * probeHeight, Vector3.down);
-
-            RaycastHit hit;
-            if (!TerrainCollider.Raycast(ray, out hit, probeHeight + 0.5f)) return;
-
-            float rise = hit.point.y - transform.position.y;
-            if (rise <= 0.05f || rise > MaxStandUpStep) return;
-
-            _cc.enabled = false;
-            transform.position = new Vector3(transform.position.x, hit.point.y + 0.02f, transform.position.z);
-            _cc.enabled = true;
-
-            if (_vy < 0f) _vy = 0f;
+            _body.Speed = InputCompat.Shift ? SprintSpeed : WalkSpeed;
+            _body.JumpSpeed = JumpSpeed;
+            _body.Gravity = Gravity;
+            _body.MaxStandUpStep = MaxStandUpStep;
+            _body.Step(wish, InputCompat.Jump, TerrainCollider, Time.deltaTime);
         }
     }
 }

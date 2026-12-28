@@ -205,6 +205,13 @@ The server can work out the full contents of any block. Players learn it in thre
 richness never change afterwards, whoever plays, however often the server restarts, and whatever
 happens to the ground above. A server refuses to start on a damaged ore map rather than lay new veins.
 
+**Singleplayer and co-op must do the same.** Today they lay every vein when the world loads, before anyone
+digs, but do not save it, and always use the same seed. To do, with saving (build step 4) or sooner:
+
+- A new world picks its own random seed, lays its ore once, and writes the ore map into its save folder.
+- Loading a world reads that file and never lays ore again. The server code already does this
+  (`SettleOre`, `-worldSave`), so it needs a save folder and a new-world step, not a new system.
+
 Untouched blocks are worked out from that ore map, never stored. A block is saved once its contents
 change. Dropped soil keeps its material, so filling a hole with sand leaves sand.
 
@@ -303,7 +310,7 @@ measured swings. Tracking materials did not measurably slow the slowest shovel c
 | 1 | The shovel | Testers like it as much as the Digger demo |
 | 2 | Material blocks, veins, debug heatmap (built, not yet playtested) | A tester can follow a vein to its core |
 | 3 | Inventory and the single action path | A random soak test conserves every unit |
-| 4 | Saving | Killing the server mid-dig loses nothing confirmed |
+| 4 | Saving, including the ore map in singleplayer and co-op worlds (5.4) | Killing the server mid-dig loses nothing confirmed |
 | 5 | Networking | Two clients stay identical through a long dig, including a late join |
 | 6 | Mine look, supports, collapse | Depends on the answer to why mining was disliked |
 | 7 | Buildings, claims, work sites | The rules in 4.2 hold |
