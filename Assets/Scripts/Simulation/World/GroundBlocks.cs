@@ -423,10 +423,21 @@ namespace Terraform.Simulation
 
         public int StepMm { get { return BlockMm; } }
 
+        /// <summary>
+        /// On a player's machine, how the server says each block's walls look; absent is plain rock. The
+        /// veins themselves are never there to be asked.
+        /// </summary>
+        public Dictionary<long, byte> Told;
+
         /// <summary>How a cut face looks: soil as itself, rock with as much ore in it as the block holds.</summary>
         public byte SlotAt(int colX, int colZ, int mm, byte material)
         {
             if (material != SpanMaterials.Rock) return material;
+            if (Told != null)
+            {
+                byte told;
+                return Told.TryGetValue(Key(colX / _hybrid.ColumnsPerCell, colZ / _hybrid.ColumnsPerCell, LevelOf(mm)), out told) ? told : SpanMaterials.Rock;
+            }
 
             int cx = colX / _hybrid.ColumnsPerCell, cz = colZ / _hybrid.ColumnsPerCell, level = LevelOf(mm);
             long key = Key(cx, cz, level);

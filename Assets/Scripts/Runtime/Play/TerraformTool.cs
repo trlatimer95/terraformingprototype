@@ -108,6 +108,32 @@ namespace Terraform.Play
         /// <summary>How much of the pad under the crosshair is already level. Refreshed by Aim.</summary>
         public TerrainWorld.LevelPlan Plan { get; private set; }
 
+        /// <summary>
+        /// Set when a server owns the ground: a click becomes a request, and nothing changes here until
+        /// the server says it has. The number is filled in by whoever sends it.
+        /// </summary>
+        public System.Action<DigRequest> Ask;
+        public bool Online { get { return Ask != null; } }
+
+        /// <summary>The server's answer to a click.</summary>
+        public void Answered(DigReply reply, int[] pack)
+        {
+            int before = Pack.Total;
+            Pack.Set(pack);
+            Note = !reply.Applied ? reply.Reason
+                 : (Pack.Total >= before ? "got " : "dropped ") + reply.Material;
+        }
+
+        /// <summary>The ground was changed by the server, so anything counted from it is stale.</summary>
+        public void GroundChanged() { Edits++; }
+
+        /// <summary>A click, for scripted runs that aim by turning the player.</summary>
+        public void Click(int direction)
+        {
+            Aim();
+            if (Doing == Job.Terraform) Terraform(direction); else Mine();
+        }
+
         public bool HasTarget { get; private set; }
         public int TargetCx { get; private set; }
         public int TargetCz { get; private set; }
@@ -154,7 +180,7 @@ namespace Terraform.Play
                 if (Doing == Job.Terraform) BrushIndex = Mathf.Clamp(BrushIndex + sizeStep, 0, BrushSizes.Length - 1);
                 else BiteSizeIndex = Mathf.Clamp(BiteSizeIndex + sizeStep, 0, BiteSizes.Length - 1);
             }
-            if (InputCompat.SquarePressed) SquareToCells = !SquareToCells;
+            if (InputCompat.SquarePressed && !Online) SquareToCells = !SquareToCells;
 
             if (InputCompat.UndoPressed) Undo();
 
@@ -280,7 +306,8 @@ namespace Terraform.Play
         {
             const float step = 0.02f, furthest = 1f;
             Vector3 first = hit.point + direction * step;
-            if (_surface.OwnsCollider(hit.collider)) return first;
+            // Collision is stored a little coarser than the ground, and a server is asked about the ground.
+            if (_surface.OwnsCollider(hit.collider) && (!Online || _world.SolidAt(first))) return first;
 
             for (float t = step; t <= furthest; t += step)
             {
@@ -340,6 +367,8 @@ namespace Terraform.Play
 
         void Undo()
         {
+            if (Online) { Note = "undo is not available online"; return; }
+
             SurfaceEdit edit = _world.Undo(Pack);
             Note = edit.Applied ? "took back the last shovel" : edit.Refusal;
             if (!edit.Applied) return;
@@ -375,6 +404,16 @@ namespace Terraform.Play
         {
             Note = null;
             if (!HasTarget) { Note = "nothing within reach"; return; }
+
+            if (Online)
+            {
+                Ask(new DigRequest
+                {
+                    Action = Tool == SurfaceTool.Level ? DigAction.Level : direction < 0 ? DigAction.Dig : DigAction.Drop,
+                    Vx = TargetVx, Vz = TargetVz, Site = CurrentSite,
+                });
+                return;
+            }
 
             SurfaceEdit edit;
             if (Shovels)
@@ -441,6 +480,12 @@ namespace Terraform.Play
 
             float bite = BiteSize;
             Vector3 aimed = SolidAt(hit, ray.direction);
+            if (Online)
+            {
+                Ask(new DigRequest { Action = DigAction.Mine, Aim = aimed, Direction = ray.direction, Bite = bite, Selective = Selective });
+                return;
+            }
+
             Vector3 at;
             float footprint;
             _world.PlanSwing(aimed, ray.direction, bite, SquareToCells, out at, out footprint);

@@ -20,7 +20,8 @@ namespace Terraform.Play
         GUIStyle _button;
 
         const float PanelWidth = 300f;
-        const float PanelHeight = 208f;
+        static float PanelHeight { get { return 208f + (StartScreen.Used ? 44f : 0f) + (Net.NetMode.Hosted != null ? 120f : 0f); } }
+        string _addresses;
 
         public void Toggle() { SetOpen(!IsOpen); }
 
@@ -59,10 +60,24 @@ namespace Terraform.Play
 
             GUILayout.Space(8f);
 
+            if (StartScreen.Used)
+            {
+                if (GUILayout.Button(Net.NetMode.Hosted != null ? "Close server and leave" : "Main menu", _button, GUILayout.Height(36f))) { StartScreen.Back(); return; }
+                GUILayout.Space(8f);
+            }
+
             if (GUILayout.Button("Quit", _button, GUILayout.Height(36f))) Quit();
 
             GUILayout.Space(12f);
             GUILayout.Label("Esc closes this too", _hint);
+
+            if (Net.NetMode.Hosted != null)
+            {
+                if (_addresses == null) _addresses = Net.NetMode.LocalAddresses();
+                _hint.wordWrap = true;
+                GUILayout.Space(6f);
+                GUILayout.Label("Password: " + Net.NetMode.Password + "\nPort: UDP " + Net.NetMode.HostPort + "\nOn your own network or VPN, friends join:\n" + _addresses, _hint);
+            }
 
             GUILayout.EndArea();
         }

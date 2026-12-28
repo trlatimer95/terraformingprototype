@@ -100,6 +100,13 @@ namespace Terraform.Core
             get { return _original ?? new System.Collections.Generic.Dictionary<int, ushort>(); }
         }
 
+        /// <summary>Where a vertex stood when tracking began.</summary>
+        public ushort OriginalRaw(int vx, int vz)
+        {
+            ushort original;
+            return _original != null && _original.TryGetValue(Index(vx, vz), out original) ? original : GetRaw(vx, vz);
+        }
+
         void Note(int i, ushort old, ushort now)
         {
             ushort original;

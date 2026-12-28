@@ -425,6 +425,38 @@ namespace Terraform.Simulation
 
         public void ClearDirty() { _dirty.Clear(); }
 
+        // ---- a player's copy -----------------------------------------------------
+
+        /// <summary>Every column with stored ground, by index.</summary>
+        public IEnumerable<int> StoredColumns { get { return _surfaceMm.Keys; } }
+
+        /// <summary>The server says this brick is dug ground. Its columns follow; nothing is worked out here.</summary>
+        public void ReceiveCeded(int brick)
+        {
+            if (_ceded[brick]) return;
+            _ceded[brick] = true;
+            CededBricks++;
+            _dirty.Add(brick);
+        }
+
+        /// <summary>The server says this is what a column holds.</summary>
+        public void ReceiveColumn(int colX, int colZ, int surfaceMm, List<MaterialSpan> spans)
+        {
+            int i = ColIndex(colX, colZ);
+            if (Surface(i) == int.MinValue) MaterialisedColumns++;
+            SetSurface(i, surfaceMm);
+            Spans.Set(colX, colZ, spans);
+            RedrawColumn(colX, colZ);
+        }
+
+        /// <summary>Mark every dug brick a column is drawn in or drawn against.</summary>
+        public void RedrawColumn(int colX, int colZ)
+        {
+            for (int bz = BrickOfColumn(Mathf.Max(0, colZ - 1)); bz <= BrickOfColumn(colZ + 1); bz++)
+                for (int bx = BrickOfColumn(Mathf.Max(0, colX - 1)); bx <= BrickOfColumn(colX + 1); bx++)
+                    if (BrickCeded(bx, bz)) MarkDirty(bx, bz);
+        }
+
         // ---- surface edits -----------------------------------------------------
 
         /// <summary>

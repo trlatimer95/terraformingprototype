@@ -99,6 +99,14 @@ namespace Terraform.Span
             return column;
         }
 
+        /// <summary>Replace a column outright, with spans already sorted and not overlapping.</summary>
+        public void Set(int cx, int cz, List<MaterialSpan> spans)
+        {
+            List<MaterialSpan> column = ColumnForWrite(cx, cz);
+            column.Clear();
+            column.AddRange(spans);
+        }
+
         /// <summary>How many columns have ever held spans.</summary>
         public int StoredColumns { get { return _columns.Count; } }
 

@@ -67,6 +67,8 @@ namespace Terraform.Play
 
             GUILayout.Label(string.Format("<b>Native hybrid</b>   Unity Terrain + tunnels   {0:0} fps", _fps), _panel);
 
+            if (Scene.Online != null) GUILayout.Label("Online      " + Scene.Online.Status, _panel);
+
             GUILayout.Label(Scene.Tool.Doing == TerraformTool.Job.Terraform
                 ? "Doing       <b>" + (Scene.World.Shovels ? "shovelling</b> - one click, one shovel" : "terraforming</b> - vertex heightfield, no vertical faces") + "   [M]"
                 : "Doing       <b>mining</b> - spans underneath   [M]", _panel);
@@ -128,14 +130,14 @@ namespace Terraform.Play
                     Scene.ColumnSize,
                     SpanMeshBuilder.Smooth ? "<b>smoothed</b>" : "<b>exact</b> - true cubes"), _panel);
 
-                GUILayout.Label("This block  " + (Scene.Tool.HasTarget
+                if (Scene.Online == null) GUILayout.Label("This block  " + (Scene.Tool.HasTarget
                     ? "<b>" + Scene.World.BlockAt(Scene.Tool.TargetInside).Describe(true) + "</b>"
                     : "<i>nothing within reach</i>") + (Scene.ShowHeatmap ? "   [B hide ore]" : "   [B show ore]"), _panel);
 
                 GUILayout.Label("Carrying    <b>" + Scene.Tool.Pack + "</b>", _panel);
 
                 string nearest = Scene.NearestOreReport();
-                if (!string.IsNullOrEmpty(nearest))
+                if (!string.IsNullOrEmpty(nearest) && Scene.Online == null)
                     GUILayout.Label("Nearest     <b>" + nearest + "</b>", _panel);
 
                 string ground = Scene.Tool.GroundReport();
@@ -191,7 +193,7 @@ namespace Terraform.Play
                 Scene.ShowHeights ? "shown" : "hidden",
                 Scene.ShowMarkers ? "shown" : "hidden"), _panel);
 
-            GUILayout.Label(string.Format("View        <b>{0}</b>   [H] next   [L] sky   [Z] undo",
+            if (Scene.Online == null) GUILayout.Label(string.Format("View        <b>{0}</b>   [H] next   [L] sky   [Z] undo",
                 Scene.Rig.ViewName), _panel);
 
             GUILayout.EndArea();
@@ -264,14 +266,16 @@ namespace Terraform.Play
                 ? (Scene.Tool.Tool == TerraformTool.SurfaceTool.Level
                     ? "<b>LMB</b> level one shovel   <b>1</b> dig   <b>2</b> level   <b>wheel</b> area   <b>F</b> lock area   "
                     : "<b>LMB</b> dig   <b>RMB</b> drop   <b>1</b> dig   <b>2</b> level   ") +
-                  "<b>Z</b> undo   <b>Tab</b> heights   <b>G</b> grid   <b>M</b> mine"
+                  (Scene.Online == null ? "<b>Z</b> undo   " : "") + "<b>Tab</b> heights   <b>G</b> grid   <b>M</b> mine"
+                : Scene.Online != null
+                ? "<b>LMB</b> dig   <b>T</b> selective   <b>-/=</b> bite   <b>O</b> next vein   <b>M</b> shovel"
                 : Scene.Tool.Doing == TerraformTool.Job.Terraform
                 ? "<b>LMB</b> raise   <b>RMB</b> lower   <b>1</b> sculpt   <b>2</b> level   <b>wheel</b> size   <b>F</b> lock level   " +
                   "<b>Z</b> undo   <b>Tab</b> heights   <b>G</b> grid   <b>M</b> mine"
                 : "<b>LMB</b> dig   <b>T</b> selective   <b>-/=</b> bite   <b>C</b> column   " +
                   "<b>V</b> rock   <b>K</b> footprint   <b>B</b> show ore   <b>O</b> next vein   <b>M</b> terraform";
 
-            keys += "   <b>H</b> view   <b>L</b> sky   <b>[ ]</b> LOD   <b>F1</b> panel";
+            keys += (Scene.Online == null ? "   <b>H</b> view" : "") + "   <b>L</b> sky   <b>[ ]</b> LOD   <b>F1</b> panel";
 
             const float height = 26f;
             var strip = new Rect(0f, Screen.height - height, Screen.width, height);

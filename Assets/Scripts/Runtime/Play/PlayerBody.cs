@@ -1,7 +1,16 @@
 using UnityEngine;
+using Terraform.Net;
 
 namespace Terraform.Play
 {
+    /// <summary>Everything that decides where a body goes next.</summary>
+    public struct BodyState
+    {
+        public Vector3 Feet;
+        public float Fall;
+        public bool Grounded;
+    }
+
     /// <summary>
     /// How a player's body moves: walking, jumping, falling, and being lifted when ground rises under it.
     /// No keyboard, camera or scene, so the player's own controller and the server's copy of every player
@@ -12,6 +21,8 @@ namespace Terraform.Play
         public readonly CharacterController Capsule;
 
         public float Speed = 4.5f;
+        public float WalkSpeed = 4.5f;
+        public float SprintSpeed = 8.5f;
         public float JumpSpeed = 5f;
         public float Gravity = -20f;
 
@@ -19,11 +30,12 @@ namespace Terraform.Play
         public float MaxStandUpStep = 1.5f;
 
         float _vy;
+        bool _grounded;
 
         public PlayerBody(CharacterController capsule) { Capsule = capsule; }
 
         public Vector3 Feet { get { return Capsule.transform.position; } }
-        public bool Grounded { get { return Capsule.isGrounded; } }
+        public bool Grounded { get { return _grounded; } }
 
         /// <summary>The one shape every player has.</summary>
         public static CharacterController AddCapsule(GameObject go)
@@ -46,7 +58,7 @@ namespace Terraform.Play
         {
             if (wish.sqrMagnitude > 1f) wish.Normalize();
 
-            if (Capsule.isGrounded)
+            if (_grounded)
             {
                 if (_vy < 0f) _vy = -2f;                        // keep it pinned to slopes
                 if (jump) _vy = JumpSpeed;
@@ -54,6 +66,7 @@ namespace Terraform.Play
 
             _vy += Gravity * dt;
             Capsule.Move((wish * Speed + Vector3.up * _vy) * dt);
+            _grounded = Capsule.isGrounded;
             ResolveGroundRise(underfoot);
         }
 
@@ -63,6 +76,25 @@ namespace Terraform.Play
             Capsule.transform.position = feet;
             Capsule.enabled = true;
             _vy = 0f;
+            _grounded = false;
+        }
+
+        /// <summary>One frame of someone's keys. The player's game and the server both walk through this.</summary>
+        public void Run(MoveCommand move, Collider underfoot)
+        {
+            Speed = move.Sprint ? SprintSpeed : WalkSpeed;
+            Step(Quaternion.Euler(0f, move.Yaw, 0f) * new Vector3(move.X, 0f, move.Z), move.Jump, underfoot, move.Seconds);
+        }
+
+        public BodyState State
+        {
+            get { return new BodyState { Feet = Feet, Fall = _vy, Grounded = _grounded }; }
+            set
+            {
+                Teleport(value.Feet);
+                _vy = value.Fall;
+                _grounded = value.Grounded;
+            }
         }
 
         /// <summary>

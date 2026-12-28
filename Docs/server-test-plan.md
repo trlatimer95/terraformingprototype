@@ -145,7 +145,36 @@ What was built: `PlayerBody`, the movement steps shared by the player's own cont
 Not covered: other players' bodies being sent anywhere, animation, combat, buildings, and terrain or
 mines loading in and out as players travel. Bots know where they are going; people will find odder spots.
 
+### Two players over a network
+
+**Works, 27 December 2026.** A server program and separate copies of the game, joined by Unity Transport.
+The server decides every dig and every step. Players send keys and clicks and are sent what the ground
+now is, never the rules or the ore map. All runs were on one PC.
+
+| Scripted runs of 25 to 40 s | Same PC | 50 ms each way, 3% of messages lost |
+| --- | --- | --- |
+| Ground checks that differed from the server | 0 | 0 |
+| Click to answer, typical | 22 to 33 ms | 133 to 144 ms |
+| Click to answer, 95 in 100 under | 22 to 44 ms | 300 to 345 ms |
+| Received by each player | about 3 KB/s | about 3 KB/s |
+
+- **Shovels now show at once**, and the server corrects them if it disagrees. On the poor connection 1
+  guess in 230 was wrong, all of them with two people working one patch. The pickaxe still waits, and so
+  does a shovel within about 6 m of dug ground, where a tunnel or a rim may have a say.
+- Someone joining after about 125 digs was sent 20 KB and matched at once.
+- Players pass through each other. Digging sends about 400 bytes an action.
+
+**To try it:** in Unity, Terraform > Multiplayer > 1. Build, then 2. Start Server and Two Players.
+By command line: `-server` or `-connect ADDRESS`, both with `-world gaia4k`. See `NetMode.cs`.
+
+Not built: saving; sending each player only the ground near them; hiding tunnels a player cannot see;
+showing a pickaxe swing before the server answers. Undo and the ore view are off online. `O` still jumps to the next
+vein, as a testing aid that a real server must not offer.
+
 ### Stage 3: save, restart, and change the map
+
+**Postponed, not dropped.** The multiplayer demo starts fresh at every boot. This must still pass before
+a full game is built on the design.
 
 The smallest real version of section 8 of the spec: a log of confirmed changes plus snapshots.
 
@@ -163,6 +192,56 @@ The smallest real version of section 8 of the spec: a log of confirmed changes p
   listed for a person to review, never resolved silently.
 
 ### Stage 4: 100 connections
+
+**The cases that count pass, 27 December 2026.** 100 connections from a separate bot program, 60 s each,
+server build, one PC. Joining late and
+reconnecting are below. Not yet run: cheating in numbers, and bots on a second computer. See what is left below the table.
+
+| Run | Server update avg / 99 in 100 / worst | Clicks: typical / 95 in 100 | Received per player | Differences |
+| --- | --- | --- | --- | --- |
+| Mines and group, worst of seeds 1 to 3 | 5.1 / 9.3 / 12.6 ms | 34 / 50 ms | 4 KB/s, busiest 9.5 | 0 |
+| 94 shovelling within 20 m (stress) | 5.6 / 8.8 / 10.0 ms | 17 / 34 ms | 31 KB/s, busiest 32.4 | 0 |
+| Mines and group, 50 ms each way, 3% lost | 4.1 / 7.3 / 8.5 ms | 150 / 250 ms | 4 KB/s, busiest 8.5 | 0 |
+
+- Data is what the game sends, before network headers. Those add roughly 1 to 2 KB/s for each player.
+- The poor connection misses the 200 ms limit at 95 in 100, though that limit was set for a clean 100 ms
+  round trip. The bots count the server's answer; on screen, most shovels no longer wait for it.
+- Players within 60 m are sent 30 times a second, to 250 m ten times, and beyond that not at all.
+- Dug ground still goes to everyone. At 3 KB/s or less for the whole server it is not yet worth narrowing
+  for traffic, but hiding tunnels from cheaters needs it.
+- **Found and fixed:** shovels at opposite ends of the map in the same update made every player redraw all
+  the ground between them, stalling their game for up to seconds. Two players side by side never showed it.
+
+**Joining late, 27 December 2026.** Up to 80 players dig, then 20 more join in the same moment beside a mine.
+Later those 20 leave in mid-stride and join again, all at once, several times over.
+
+| Run | Joins | Ready within | Sent to each | Differences | Slowest server update |
+| --- | --- | --- | --- | --- | --- |
+| 100 players, good connection | 80 of 80 | 0.7 s | 43 KB | 0 | 26.0 ms |
+| 100 players, 50 ms each way, 3% lost | 80 of 80 | 0.8 s | 39 KB | 0 | 24.8 ms |
+| 60 players, 50 ms each way, 3% lost | 120 of 120 | 1.1 s | 27 KB | 0 | 16.2 ms |
+
+- A real, drawn copy of the game joined a busy world late, matched at every check and dug at once.
+- A game killed without warning could join again straight away. Its old figure stood there until the server
+  gave up on it, about 10 s. Whoever rejoins is a new player with an empty pack.
+- **Twenty joining at once costs an update of up to about 26 ms**, over the 16 ms limit. Telling them
+  everything in one update is why; spreading them over a few updates would fix it if it ever shows.
+- **Found and fixed, all from someone leaving just as someone else connects:** the server kept a ghost of the
+  one who left; people turned away took up places, so a full server could stay full; and the server could
+  ignore all of the newcomer's movement for as long as the last session had lasted. The last is in Unity
+  Transport 6.7.0, which clears a reused slot and then gives it the old player's last packet. The server now
+  hangs up on anyone who connects in such a moment and their game calls again half a second later. With
+  that switched off, 20 players froze in each of two runs; with it on, none in 280 joins.
+
+### Playing with friends
+
+A built game opens on a start screen: host, join, or play alone. The host's game starts a server beside it
+that closes when they leave. A public server will not start without a password; the password itself is never
+sent, five wrong ones from an address in a minute shut it out for the rest of that minute, and at most 16
+people who are not playing may be connected. Nothing else is encrypted. See `StartScreen.cs`, `JoinCheck.cs`.
+
+Run it: server with `-server -netTest -players 100`, bots with `-connect 127.0.0.1 -netSwarm`. `-netTest`
+lets bots choose where they stand, so never use it on a real server. See `NetSwarm.cs`.
 
 Real network connections from bot programs that are separate from the server. Each bot keeps its own
 picture of the ground it has been sent and compares it with the server's.
@@ -216,7 +295,7 @@ Keep ground messages in our own format, separate from any networking library. Wh
 use later for characters and items then does not affect the ground or its saves.
 
 For stage 4, start with Unity's low-level Transport package. It is the least code between us and the
-limit we are measuring. It is not installed yet, and choosing it here does not commit the game to it.
+limit we are measuring. It ships with Unity 6000.7 and is now in the project. Choosing it here does not commit the game to it.
 
 ## 7. Not tested
 

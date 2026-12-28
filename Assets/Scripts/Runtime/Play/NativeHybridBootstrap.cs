@@ -1,5 +1,6 @@
 using UnityEngine;
 using Terraform.Core;
+using Terraform.Net;
 using Terraform.Simulation;
 using Terraform.Span;
 using Terraform.View;
@@ -128,6 +129,9 @@ namespace Terraform.Play
         public PlayerRig Rig { get; private set; }
         public bool Imported { get; private set; }
 
+        /// <summary>The connection to a server, or null when playing alone.</summary>
+        public NetClient Online { get; private set; }
+
         public HeightGrid Grid { get { return World != null ? World.Grid : null; } }
         public Camera Cam { get { return Rig != null ? Rig.Cam : null; } }
 
@@ -165,6 +169,13 @@ namespace Terraform.Play
 
         void Awake()
         {
+            if (StartScreen.Needed)
+            {
+                gameObject.AddComponent<StartScreen>();
+                enabled = false;
+                return;
+            }
+
             _buildWatch = System.Diagnostics.Stopwatch.StartNew();
             ReadCommandLine();
 
@@ -206,6 +217,9 @@ namespace Terraform.Play
 
             gameObject.AddComponent<NativeHybridHud>().Scene = this;
             _menu = gameObject.AddComponent<PauseMenu>();
+            if (NetMode.Server) gameObject.AddComponent<NetServer>().Scene = this;
+            if (NetMode.Client && !NetMode.Swarm) Online = gameObject.AddComponent<NetClient>();
+            if (Online != null) Online.Scene = this;
 
             Rig.GoTo(0);
 
@@ -234,6 +248,7 @@ namespace Terraform.Play
         void ReadCommandLine()
         {
             string[] args = System.Environment.GetCommandLineArgs();
+            if (NetMode.On) CarveTestMine = false;   // a server's ground starts as the map, and so must a player's
 
             int sizeArg = System.Array.IndexOf(args, "-worldMetres");
             float size;
@@ -248,6 +263,8 @@ namespace Terraform.Play
             {
                 BakedWorld = args[worldArg + 1] == "live" ? "" : args[worldArg + 1];
             }
+
+            if (NetMode.World != null) BakedWorld = NetMode.World;
 
             int seaArg = System.Array.IndexOf(args, "-seaLevel");
             float sea;
@@ -330,7 +347,7 @@ namespace Terraform.Play
                     if (SurfaceDressing.HasGraphics)
                     {
                         var trees = System.Diagnostics.Stopwatch.StartNew();
-                        int planted = WorldTrees.Plant(TerrainView, _grid, _bake, ViewDistance * 0.5f);
+                        int planted = WorldTrees.Plant(TerrainView, _grid, _bake, Mathf.Min(ViewDistance * 0.5f, Look.TreeDistance));
                         Debug.LogFormat("[NativeHybrid] {0} trees planted in {1} ms", planted, trees.ElapsedMilliseconds);
 
                         if (GrassDistance > 0f)
@@ -390,7 +407,7 @@ namespace Terraform.Play
             _bake = bake;
             _bakeData = bake.Load(SurfaceDressing.HasGraphics);
             _grid = _bakeData.BuildGrid();
-            MapFingerprint = Argument("-worldSave") != null ? _bakeData.Fingerprint() : 0UL;
+            MapFingerprint = NetMode.On || Argument("-worldSave") != null ? _bakeData.Fingerprint() : 0UL;
 
             WorldMetres = _bakeData.SpanX;
             CellSize = _bakeData.CellSize;
@@ -507,6 +524,8 @@ namespace Terraform.Play
             float spawnYaw;
             ChooseSpawn(out hasSpawn, out spawn, out spawnYaw);
             Rig.SetViews(site, hasSpawn, spawn, spawnYaw);
+            JoinAt = hasSpawn ? spawn : new Vector3(site.X - 2.5f, 0f, site.Z);
+            JoinYaw = hasSpawn ? spawnYaw : 90f;
 
             Tool.Initialise(World, TerrainView, DugGround, Rig.Cam);
 
@@ -514,6 +533,10 @@ namespace Terraform.Play
             DugGround.Flush();
             DugGround.SyncAllHoles();
         }
+
+        /// <summary>Where a server puts people who join.</summary>
+        public Vector3 JoinAt { get; private set; }
+        public float JoinYaw { get; private set; }
 
         /// <summary>This world's veins, laid once. Kept across a rebuild of the underground.</summary>
         OreField _ore;
@@ -526,6 +549,9 @@ namespace Terraform.Play
         /// </summary>
         void SettleOre()
         {
+            // A player's machine is never given the veins, only what shows on walls that are open.
+            if (NetMode.Client) return;
+
             string folder = Argument("-worldSave");
             string path = folder == null ? null : System.IO.Path.Combine(folder, "ore.map");
 
@@ -557,7 +583,7 @@ namespace Terraform.Play
                 return;
             }
 
-            if (path != null)
+            if (path != null || NetMode.Server)
             {
                 uint chosen;
                 World.Settings.OreSeed = uint.TryParse(Argument("-oreSeed"), out chosen) && chosen != 0u ? chosen : PrivateSeed();
@@ -674,7 +700,7 @@ namespace Terraform.Play
             if (InputCompat.MarkersPressed) ShowMarkers = !ShowMarkers;
             if (InputCompat.PanelPressed) ShowPanel = !ShowPanel;
 
-            if (InputCompat.SpanResolutionPressed)
+            if (InputCompat.SpanResolutionPressed && !NetMode.On)
             {
                 ColumnSizeIndex = ColumnSizeIndex + 1 < ColumnSizes.Length ? ColumnSizeIndex + 1 : CoarsestColumnIndex;
                 BuildUnderground();
@@ -687,8 +713,12 @@ namespace Terraform.Play
                 DugGround.RebuildAll();
             }
 
-            if (InputCompat.HeatmapPressed) ShowHeatmap = !ShowHeatmap;
-            if (InputCompat.DepositPressed) Tool.SetNote(Rig.GoToNextDeposit());
+            if (InputCompat.HeatmapPressed && Online == null) ShowHeatmap = !ShowHeatmap;
+            if (InputCompat.DepositPressed)
+            {
+                if (Online != null) Online.AskNextVein();
+                else Tool.SetNote(Rig.GoToNextDeposit());
+            }
 
             if (_markers != null)
             {
@@ -724,7 +754,7 @@ namespace Terraform.Play
             }
 
             if (InputCompat.SkyPressed && _sky != null) _sky.Next();
-            if (InputCompat.HolePressed) Rig.NextView();
+            if (InputCompat.HolePressed && Online == null) Rig.NextView();
 
             // The LOD test: raising pixel error simplifies the terrain but not the ceded patches, so
             // if the seam is going to open it opens here, and only at a distance.
@@ -776,7 +806,7 @@ namespace Terraform.Play
             return m;
         }
 
-        static Material Lit(Color colour)
+        internal static Material Lit(Color colour)
         {
             Material m = MaterialLibrary.Build("native hybrid", MaterialLibrary.Lit, MaterialLibrary.LitShaders);
             if (m == null) return null;

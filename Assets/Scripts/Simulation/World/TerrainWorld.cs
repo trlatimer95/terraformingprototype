@@ -378,12 +378,54 @@ namespace Terraform.Simulation
             return MovePlot(vx, vz, direction < 0 ? -Settings.ShovelUnits : Settings.ShovelUnits, pack);
         }
 
+        const string Unsure = "only the server can say";
+        bool _guessing;
+
+        /// <summary>
+        /// What a shovel will do, worked out on a player's own copy while the server's answer is on its
+        /// way. Moves heights and nothing else, and only where there is no dug ground near enough for a
+        /// tunnel or a rim to have a say; elsewhere it changes nothing and the player waits.
+        /// </summary>
+        public bool GuessShovel(DigRequest ask, Vector3 from, float reach, out int vx, out int vz)
+        {
+            vx = ask.Vx;
+            vz = ask.Vz;
+            _guessing = true;
+            try
+            {
+                switch (ask.Action)
+                {
+                    case DigAction.Dig: return Shovel(vx, vz, -1).Applied;
+                    case DigAction.Drop: return Shovel(vx, vz, +1).Applied;
+                    case DigAction.Level: return LevelOne(ask.Site, from, reach, ask.Vx, ask.Vz, out vx, out vz).Applied;
+                    default: return false;
+                }
+            }
+            finally { _guessing = false; }
+        }
+
+        bool DugNear(int vx, int vz)
+        {
+            int per = Hybrid.ColumnsPerCell;
+            for (int z = Mathf.Max(0, vz - 2) * per; z < Mathf.Min(Grid.CellsZ, vz + 2) * per; z++)
+                for (int x = Mathf.Max(0, vx - 2) * per; x < Mathf.Min(Grid.CellsX, vx + 2) * per; x++)
+                    if (Hybrid.IsMaterialised(x, z)) return true;
+            return false;
+        }
+
         SurfaceEdit MovePlot(int vx, int vz, int deltaUnits, MaterialPack pack)
         {
+            if (_guessing && DugNear(vx, vz)) return new SurfaceEdit { Refusal = Unsure };
             string refusal = WhyNotPlot(vx, vz, deltaUnits);
             if (refusal != null) return new SurfaceEdit { Refusal = refusal };
 
             var command = new VertexAdjustCommand(vx, vz, 1, 1, vx, vz, deltaUnits, MaxStepUnits, 0f);
+            if (_guessing)
+            {
+                bool may = command.Validate(Grid);
+                if (may) command.Apply(Grid);
+                return new SurfaceEdit { Applied = may };
+            }
             WatchPlots(vx - 2, vz - 2, vx + 1, vz + 1);
 
             int units = Mathf.Abs(deltaUnits) * GroundBlocks.UnitsPerHeightUnit;
@@ -507,6 +549,7 @@ namespace Terraform.Simulation
                     movedVz = c.Vz;
                     return edit;
                 }
+                if (edit.Refusal == Unsure) return edit;     // the server might take this one: do not guess at another
                 if (firstRefusal == null) firstRefusal = edit.Refusal;
             }
 

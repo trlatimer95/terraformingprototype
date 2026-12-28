@@ -91,6 +91,9 @@ namespace Terraform.Core
             }
         }
 
+        /// <summary>Take a server's word for what is carried.</summary>
+        public void Set(int[] units) { System.Array.Copy(units, _units, _units.Length); }
+
         public void Add(BlockMix mix) { for (int m = 0; m < _units.Length; m++) _units[m] += mix[m]; }
         public void Remove(BlockMix mix) { for (int m = 0; m < _units.Length; m++) _units[m] -= mix[m]; }
 
