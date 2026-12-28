@@ -1,0 +1,19 @@
+{
+    "name": "Terraform.Multiplayer",
+    "rootNamespace": "Terraform",
+    "references": [
+        "Terraform.Simulation",
+        "Terraform.Runtime",
+        "Unity.Networking.Transport",
+        "Unity.Collections"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

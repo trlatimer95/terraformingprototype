@@ -1,0 +1,15 @@
+{
+  "name": "com.terraform.terrain",
+  "version": "0.1.0",
+  "displayName": "Terraform Terrain",
+  "description": "Ground that can be shovelled and mined: smooth shovelling, tunnels, ore veins, and saved worlds. For any game, with or without multiplayer.",
+  "unity": "6000.7",
+  "dependencies": {
+    "com.unity.render-pipelines.universal": "17.7.0",
+    "com.unity.modules.imgui": "1.0.0",
+    "com.unity.modules.imageconversion": "1.0.0",
+    "com.unity.modules.physics": "1.0.0",
+    "com.unity.modules.terrain": "1.0.0",
+    "com.unity.modules.terrainphysics": "1.0.0"
+  }
+}

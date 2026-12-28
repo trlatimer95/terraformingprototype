@@ -205,12 +205,9 @@ The server can work out the full contents of any block. Players learn it in thre
 richness never change afterwards, whoever plays, however often the server restarts, and whatever
 happens to the ground above. A server refuses to start on a damaged ore map rather than lay new veins.
 
-**Singleplayer and co-op must do the same.** Today they lay every vein when the world loads, before anyone
-digs, but do not save it, and always use the same seed. To do, with saving (build step 4) or sooner:
-
-- A new world picks its own random seed, lays its ore once, and writes the ore map into its save folder.
-- Loading a world reads that file and never lays ore again. The server code already does this
-  (`SettleOre`, `-worldSave`), so it needs a save folder and a new-world step, not a new system.
+**Playing alone does the same (built).** A new saved world picks its own random seed, lays its ore once and
+writes the ore map into its folder. Opening it again reads that file. Only a world that is not saved can
+use a fixed seed, for tests.
 
 Untouched blocks are worked out from that ore map, never stored. A block is saved once its contents
 change. Dropped soil keeps its material, so filling a hole with sand leaves sand.
@@ -270,7 +267,7 @@ A repeated request number returns the first result and does nothing else.
 | Snapshot (`ground.N.snap`) | Changed plot heights, dug columns, worked blocks, and each player's pack and position |
 | Log (`changes.N.log`) | One checksummed record per server update, since the snapshot |
 
-**Built** (`Assets/Scripts/Simulation/Save`), and shared by the server and playing alone. One world is one
+**Built** (`Packages/com.terraform.terrain/Runtime/Simulation/Save`), and shared by the server and playing alone. One world is one
 folder, holding one snapshot and one or two logs. Splitting it by region can wait until a world needs it.
 
 - The log is written before the reply is sent. A crash of the game loses nothing a player was told happened.
@@ -315,6 +312,19 @@ cheaper server-side update or a revised target.
 Mining swings on the 4 km world, digging, yields and wall drawing together, took about 1 ms, in four
 measured swings. Tracking materials did not measurably slow the slowest shovel click.
 
+## 9b. Packages (built)
+
+The ground is two Unity packages that games install. This project is the workshop where they are made.
+
+| Where | Holds | Knows about |
+| --- | --- | --- |
+| `Packages/com.terraform.terrain` | Shovels, mining, ore, saving, drawing, a simple player, map baking | Nothing else here |
+| `Packages/com.terraform.terrain.multiplayer` | The server, joining, keeping everyone's ground the same | Terrain |
+| `Assets/Scripts` | Start screen, menus, readout, bots and stress tests | Both |
+
+A game connects through three things on `DiggableTerrain`: `PackFor` (its inventory), `MayWork` (permission) and
+`GroundChanged` (what moved). Its own materials and tools, and time, are for later. Each package's README is its guide.
+
 ## 10. Build order
 
 | Step | Contents | Done when |
@@ -322,7 +332,7 @@ measured swings. Tracking materials did not measurably slow the slowest shovel c
 | 1 | The shovel | Testers like it as much as the Digger demo |
 | 2 | Material blocks, veins, debug heatmap (built, not yet playtested) | A tester can follow a vein to its core |
 | 3 | Inventory and the single action path | A random soak test conserves every unit |
-| 4 | Saving, including the ore map in singleplayer and co-op worlds (5.4) | Killing the server mid-dig loses nothing confirmed |
+| 4 | Saving, including the ore map in singleplayer worlds (5.4) (built) | Killing the server mid-dig loses nothing confirmed |
 | 5 | Networking | Two clients stay identical through a long dig, including a late join |
 | 6 | Mine look, supports, collapse | Depends on the answer to why mining was disliked |
 | 7 | Buildings, claims, work sites | The rules in 4.2 hold |

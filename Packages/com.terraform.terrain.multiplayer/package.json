@@ -1,0 +1,11 @@
+{
+  "name": "com.terraform.terrain.multiplayer",
+  "version": "0.1.0",
+  "displayName": "Terraform Terrain Multiplayer",
+  "description": "A dedicated server for Terraform Terrain, and joining one: everyone digs the same ground, and the server decides.",
+  "unity": "6000.7",
+  "dependencies": {
+    "com.terraform.terrain": "0.1.0",
+    "com.unity.transport": "6.7.0"
+  }
+}

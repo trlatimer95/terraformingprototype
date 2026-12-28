@@ -1,3 +1,12 @@
+# Terraform workshop
+
+The ground now lives in two packages that other games install:
+[Terrain](Packages/com.terraform.terrain/README.md) and
+[Terrain Multiplayer](Packages/com.terraform.terrain.multiplayer/README.md). Start there for a new game. This project
+is where they are built and tested; open `Assets/Scenes/NativeHybrid.unity` and press Play.
+
+What follows describes the first spike, and is kept for its reasoning.
+
 # P0 — grid terraforming spike
 
 Smallest honest test of the terrain data model: a fixed-point vertex heightfield, one

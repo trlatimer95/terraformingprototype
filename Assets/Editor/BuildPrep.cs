@@ -45,7 +45,7 @@ namespace Terraform.EditorTools
             "Hidden/Internal-Colored",
         };
 
-        const string ResourceDir = "Assets/Resources/P0";
+        const string ResourceDir = "Packages/com.terraform.terrain/Runtime/Resources/P0";
 
         public int callbackOrder { get { return 0; } }
 

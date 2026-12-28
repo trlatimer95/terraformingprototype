@@ -1,5 +1,27 @@
 {
   "dependencies": {
+    "com.terraform.terrain": {
+      "version": "file:com.terraform.terrain",
+      "depth": 0,
+      "source": "embedded",
+      "dependencies": {
+        "com.unity.render-pipelines.universal": "17.7.0",
+        "com.unity.modules.imgui": "1.0.0",
+        "com.unity.modules.imageconversion": "1.0.0",
+        "com.unity.modules.physics": "1.0.0",
+        "com.unity.modules.terrain": "1.0.0",
+        "com.unity.modules.terrainphysics": "1.0.0"
+      }
+    },
+    "com.terraform.terrain.multiplayer": {
+      "version": "file:com.terraform.terrain.multiplayer",
+      "depth": 0,
+      "source": "embedded",
+      "dependencies": {
+        "com.terraform.terrain": "0.1.0",
+        "com.unity.transport": "6.7.0"
+      }
+    },
     "com.unity.bindings.openimageio": {
       "version": "1.0.2",
       "depth": 1,
@@ -182,6 +204,12 @@
       }
     },
     "com.unity.modules.hierarchycore": {
+      "version": "1.0.0",
+      "depth": 1,
+      "source": "builtin",
+      "dependencies": {}
+    },
+    "com.unity.modules.imageconversion": {
       "version": "1.0.0",
       "depth": 1,
       "source": "builtin",
