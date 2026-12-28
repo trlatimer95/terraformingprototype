@@ -51,6 +51,14 @@ namespace Terraform.Play
                 _backing.hideFlags = HideFlags.HideAndDontSave;
             }
 
+            if (Scene.SaveTrouble != null)
+            {
+                var line = new Rect(0f, Screen.height * 0.3f, Screen.width, 60f);
+                GUI.color = new Color(1f, 0.45f, 0.35f);
+                GUI.Label(line, "<b>" + Scene.SaveTrouble + "</b>", new GUIStyle(_panel) { alignment = TextAnchor.MiddleCenter, fontSize = 18, wordWrap = true });
+                GUI.color = Color.white;
+            }
+
             if (!Scene.ShowPanel)
             {
                 // The overlays are separate toggles: hiding the readout should not also hide

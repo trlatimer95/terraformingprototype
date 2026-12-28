@@ -1,6 +1,7 @@
 # Server test plan: 100 players on the 4 km world
 
-**Status:** stages 1 and 2 passed, 27 December 2026. Stages 3 to 5 have not been started.
+**Status:** stages 1 to 3 passed, 27 December 2026. Stage 4 passes for the cases that count, with parts still to run.
+Stage 5 has not been started.
 
 **The question:** can this ground, dug by 100 players on one dedicated server, stay fast, identical
 for everyone, and safe on disk? The answer decides the engine and the ground design before a game is
@@ -167,14 +168,32 @@ now is, never the rules or the ore map. All runs were on one PC.
 **To try it:** in Unity, Terraform > Multiplayer > 1. Build, then 2. Start Server and Two Players.
 By command line: `-server` or `-connect ADDRESS`, both with `-world gaia4k`. See `NetMode.cs`.
 
-Not built: saving; sending each player only the ground near them; hiding tunnels a player cannot see;
+Not built: sending each player only the ground near them; hiding tunnels a player cannot see;
 showing a pickaxe swing before the server answers. Undo and the ore view are off online. `O` still jumps to the next
 vein, as a testing aid that a real server must not offer.
 
 ### Stage 3: save, restart, and change the map
 
-**Postponed, not dropped.** The multiplayer demo starts fresh at every boot. This must still pass before
-a full game is built on the design.
+**Passed, 27 December 2026**, on one PC, with the server build.
+
+| Test | Limit | Result |
+| --- | --- | --- |
+| Killed without warning, 20 times, 60 bots digging, 4,989 digs | Nothing confirmed is lost | Nothing lost: ground and packs matched what players had been told, every time |
+| Next start after each kill | Identical | Identical, checked by a separate program that reads the save its own way |
+| 5 million actions: load to ready | 60 s | About 55 s, 43 s of it working out which ore shows on walls |
+| The same: memory | 4 GB | 2.9 GB. The save is 450 MB |
+| Slowest save, 100 players, 60 s runs | 5 ms | 3.2 ms; 0.06 ms on average |
+| Hills and paint changed everywhere, under mines too | See below | Dug ground, blocks and packs unchanged; 20 places listed |
+
+- **The old world:** 400 places, 3 actions in 5 shovelling and 2 in 5 mining. 13 million columns of dug ground.
+- **The old world was made at full speed**, about 4,000 actions a second. Saves there passed 5 ms about 30 times in
+  500,000 actions, nearly all of them memory clean-up. The limit is judged on the server with players.
+- **Not tested:** moved trees (they are not saved ground), pulling the power, and a full disk.
+- **An old world is too big to join.** Everyone joining is still sent all dug ground. That was about 50 KB
+  each after 2,000 digs. For the 5 million action world it would probably be hundreds of megabytes (not measured). Sending only what is near is
+  needed before a long-lived server, and stage 5 depends on it.
+
+To repeat: `-server -worldSave FOLDER`, bots with `-loadLedger FILE`, and `-oldWorld 5000000 -worldSave FOLDER`.
 
 The smallest real version of section 8 of the spec: a log of confirmed changes plus snapshots.
 

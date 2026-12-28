@@ -10,11 +10,14 @@ namespace Terraform.Net
         readonly List<byte> _bytes = new List<byte>(256);
 
         public int Length { get { return _bytes.Count; } }
+        public void Clear() { _bytes.Clear(); }
         public byte[] ToArray() { return _bytes.ToArray(); }
 
         public void Byte(byte v) { _bytes.Add(v); }
         public void Bool(bool v) { _bytes.Add(v ? (byte)1 : (byte)0); }
         public void Bytes(byte[] v) { _bytes.AddRange(v); }
+        public void Bytes(NetWriter v) { _bytes.AddRange(v._bytes); }
+        public void Bytes(byte[] v, int from, int count) { _bytes.AddRange(new System.ArraySegment<byte>(v, from, count)); }
         public void UShort(ushort v) { _bytes.Add((byte)v); _bytes.Add((byte)(v >> 8)); }
 
         /// <summary>Seven bits a byte, so under 128 takes one.</summary>
@@ -67,6 +70,7 @@ namespace Terraform.Net
             return at;
         }
 
+        public void Skip(int bytes) { Take(bytes); }
         public byte Byte() { return _bytes[Take(1)]; }
         public bool Bool() { return Byte() != 0; }
         public ushort UShort() { int i = Take(2); return (ushort)(_bytes[i] | _bytes[i + 1] << 8); }

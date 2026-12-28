@@ -267,18 +267,30 @@ A repeated request number returns the first result and does nothing else.
 | Stored | How |
 | --- | --- |
 | World | Ore map (built, about 2.6 MB for 4 km); base map name and fingerprint |
-| Region snapshot | Changed plot heights, columns and blocks; stability; version |
-| Region log | Changes since the snapshot |
+| Snapshot (`ground.N.snap`) | Changed plot heights, dug columns, worked blocks, and each player's pack and position |
+| Log (`changes.N.log`) | One checksummed record per server update, since the snapshot |
 
-- The log is written before the reply is sent. A crash loses nothing a player was told happened.
+**Built** (`Assets/Scripts/Simulation/Save`), and shared by the server and playing alone. One world is one
+folder, holding one snapshot and one or two logs. Splitting it by region can wait until a world needs it.
+
+- The log is written before the reply is sent. A crash of the game loses nothing a player was told happened.
+  A power cut can lose about the last second, because the disk itself is only made to catch up that often.
+- A log that stops part way through a record lost only a change nobody had been told about, so that end is
+  cut off. Damage anywhere else stops the world from opening, and its files are left as they are.
+- Only one copy of the game can have a world open.
+- A player is known by their name and a secret their copy of the game keeps. Typing someone else's name
+  does not get their pack. Neither does a new name or another computer.
 - Snapshots are written in the background, to a new file which is then swapped in.
 - Loading is snapshot plus newer log entries.
 - Ground and inventory changes from one action are saved together.
 - Saved files carry a format version. Changing the ore generator cannot change existing worlds,
   because they keep the veins they were made with.
 - A vein's depth is measured from the top of the rock. If a map update raises or lowers ground nobody
-  has dug, the veins under it move up or down with it. Stage 3 of the server test settles whether to
-  allow that or keep the original rock height too.
+  has dug, the veins under it move up or down with it. **Decided:** allow that. Dug ground keeps the rock
+  height it was dug with.
+- **A new version of the map:** ground nobody worked follows it. Worked ground keeps its shape, and so do the
+  plots a mine is drawn from. Places where the two differ are listed in `map changes to check.txt`, and the
+  save from before is kept in a folder beside it. A map of another size is refused.
 
 ## 9. Targets
 

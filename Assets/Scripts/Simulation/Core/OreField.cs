@@ -273,6 +273,20 @@ namespace Terraform.Core
             return total > 0f;
         }
 
+        /// <summary>Whether GradesAt could find anything here at some depth.</summary>
+        public bool AnyNear(float worldX, float worldZ)
+        {
+            int cx = Mathf.FloorToInt(worldX / CellMetres), cz = Mathf.FloorToInt(worldZ / CellMetres);
+            for (int j = -1; j <= 1; j++)
+                for (int i = -1; i <= 1; i++)
+                {
+                    Deposit d = At(cx + i, cz + j);
+                    float dx = worldX - d.X, dz = worldZ - d.Z;
+                    if (d.Exists && dx * dx + dz * dz <= d.Bound * d.Bound) return true;
+                }
+            return false;
+        }
+
         /// <summary>One in the core, falling away with distance from the path, faster where it is pinched.</summary>
         static float Share(ref Deposit d, Vector3 at)
         {

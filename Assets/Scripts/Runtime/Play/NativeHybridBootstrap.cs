@@ -1,6 +1,7 @@
 using UnityEngine;
 using Terraform.Core;
 using Terraform.Net;
+using Terraform.Save;
 using Terraform.Simulation;
 using Terraform.Span;
 using Terraform.View;
@@ -222,6 +223,7 @@ namespace Terraform.Play
             if (Online != null) Online.Scene = this;
 
             Rig.GoTo(0);
+            PutPlayerBack();
 
             Cursor.lockState = CursorLockMode.Locked;
             Cursor.visible = false;
@@ -247,6 +249,10 @@ namespace Terraform.Play
 
         void ReadCommandLine()
         {
+            WorldFolder = NetMode.Client ? null : NetMode.SaveFolder ?? Argument("-worldSave");
+            // Play in the editor keeps a world of its own, as a built game does. Terraform > Saved Worlds starts another.
+            if (WorldFolder == null && Application.isEditor && !Application.isBatchMode && !NetMode.On) WorldFolder = Worlds.Folder("Editor");
+
             string[] args = System.Environment.GetCommandLineArgs();
             if (NetMode.On) CarveTestMine = false;   // a server's ground starts as the map, and so must a player's
 
@@ -294,6 +300,7 @@ namespace Terraform.Play
         {
             var watch = System.Diagnostics.Stopwatch.StartNew();
             _ore = null;   // new ground, new veins
+            MapFingerprint = 0UL;
 
             if (!LoadBake())
             {
@@ -316,6 +323,7 @@ namespace Terraform.Play
                             WorldMetres, CellSize, _grid.VertsX, TerrainTilesPerSide);
 
             if (_bake == null) ImportSource();
+            if (_bake == null && WorldFolder != null) MapFingerprint = _grid.Fingerprint();
             long groundMs = watch.ElapsedMilliseconds;
 
             var root = new GameObject("NativeTerrain");
@@ -407,7 +415,7 @@ namespace Terraform.Play
             _bake = bake;
             _bakeData = bake.Load(SurfaceDressing.HasGraphics);
             _grid = _bakeData.BuildGrid();
-            MapFingerprint = NetMode.On || Argument("-worldSave") != null ? _bakeData.Fingerprint() : 0UL;
+            MapFingerprint = NetMode.On || WorldFolder != null ? _bakeData.Fingerprint() : 0UL;
 
             WorldMetres = _bakeData.SpanX;
             CellSize = _bakeData.CellSize;
@@ -510,7 +518,8 @@ namespace Terraform.Play
             Debug.LogFormat("[NativeHybrid] underground: site {0} ms, ore body {1} ms, ore field {2} ms, finding deposits {3} ms",
                             siteMs, bodyMs - siteMs, fieldMs - bodyMs, watch.ElapsedMilliseconds - fieldMs);
 
-            if (CarveTestMine)
+            OpenSave();
+            if (CarveTestMine && (Save == null || !Save.Restored))
             {
                 DemoMine.Carve(World, site);
                 TerrainView.Sync();
@@ -528,8 +537,9 @@ namespace Terraform.Play
             JoinYaw = hasSpawn ? spawnYaw : 90f;
 
             Tool.Initialise(World, TerrainView, DugGround, Rig.Cam);
+            RedrawRestored();
 
-            World.CheckSeam();
+            if (Save == null || !Save.Restored) World.CheckSeam();      // a look at how the world was built; in an old one it takes half a minute
             DugGround.Flush();
             DugGround.SyncAllHoles();
         }
@@ -552,7 +562,7 @@ namespace Terraform.Play
             // A player's machine is never given the veins, only what shows on walls that are open.
             if (NetMode.Client) return;
 
-            string folder = Argument("-worldSave");
+            string folder = WorldFolder;
             string path = folder == null ? null : System.IO.Path.Combine(folder, "ore.map");
 
             if (_ore == null && path != null && System.IO.File.Exists(path))
@@ -566,9 +576,7 @@ namespace Terraform.Play
                 }
                 catch (System.Exception e)
                 {
-                    Debug.LogErrorFormat("[NativeHybrid] the ore map {0} cannot be read, so this world will not start: {1}", path, e.Message);
-                    Application.Quit(2);
-                    throw;
+                    throw CannotOpen("its ore map cannot be read: " + e.Message);
                 }
                 Debug.LogFormat("[NativeHybrid] ore: {0} veins read from {1}", _ore.Veins, path);
 
@@ -582,6 +590,8 @@ namespace Terraform.Play
                 World.UseOre(_ore);
                 return;
             }
+
+            if (path != null && WorldSave.Exists(folder)) throw CannotOpen("its ore map is missing, and laying new veins would change a world already dug");
 
             if (path != null || NetMode.Server)
             {
@@ -599,6 +609,151 @@ namespace Terraform.Play
             using (var file = System.IO.File.Create(part)) _ore.Write(file, MapName, MapFingerprint);
             System.IO.File.Move(part, path);
             Debug.LogFormat("[NativeHybrid] ore: {0} veins laid and saved to {1}", _ore.Veins, path);
+        }
+
+        // ---- saving -----------------------------------------------------------------------------------
+
+        /// <summary>Where this world is kept, or null when it is not.</summary>
+        public string WorldFolder { get; private set; }
+
+        /// <summary>The world on disk, or null when it is not kept. A server writes to it itself, before it answers anyone.</summary>
+        public WorldSave Save { get; private set; }
+
+        ulong _me;
+        int _savedEdits;
+        float _nextPlace;
+        Vector3 _savedAt;
+        bool _saveFailed;
+
+        void OpenSave()
+        {
+            if (WorldFolder == null) return;
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            WorldSave.SmallestMerge = NetMode.Number("-saveMergeKb", (int)(WorldSave.SmallestMerge >> 10)) * 1024L;     // small, to test merging
+            try { Save = new WorldSave(WorldFolder, World, MapName, MapFingerprint); }
+            catch (System.Exception e) when (e is System.IO.IOException || e is System.UnauthorizedAccessException || e is System.IO.InvalidDataException)
+            {
+                throw CannotOpen(e.Message);
+            }
+
+            if (Save.Restored)
+                Debug.LogFormat("[NativeHybrid] world put back from {0} in {1} ms: {2} plots, {3} columns, {4} blocks", WorldFolder, watch.ElapsedMilliseconds,
+                                Save.RestoredPlots.Count, World.Hybrid.MaterialisedColumns, World.Hybrid.Blocks.ChangedBlocks);
+            else Debug.LogFormat("[NativeHybrid] new world, kept in {0}", WorldFolder);
+            if (Save.MapChanged)
+                Debug.LogWarningFormat("[NativeHybrid] the map has changed since this world was saved. {0} worked place(s) differ from it and kept their shape; they are listed in '{1}'.",
+                                       Save.Clashes.Count, System.IO.Path.Combine(WorldFolder, "map changes to check.txt"));
+        }
+
+        /// <summary>
+        /// A save that cannot be read stops the world from opening. Starting it anyway would bury what is in it
+        /// under new ground.
+        /// </summary>
+        System.Exception CannotOpen(string why)
+        {
+            string said = "The world in " + WorldFolder + " was not opened: " + why;
+            Debug.LogError("[NativeHybrid] " + said);
+            enabled = false;
+            if (StartScreen.Used) StartScreen.Back(said);
+            else Application.Quit(2);
+            return new System.InvalidOperationException(said);
+        }
+
+        /// <summary>Bring the drawn surface up to date with what was put back, a patch at a time: a whole 4 km of it takes seconds.</summary>
+        void RedrawRestored()
+        {
+            if (Save == null || Save.RestoredPlots.Count == 0) return;
+            const int patch = 64;
+            var patches = new System.Collections.Generic.Dictionary<int, RectInt>();
+            foreach (int i in Save.RestoredPlots)
+            {
+                int vx = i % _grid.VertsX, vz = i / _grid.VertsX, key = vz / patch * _grid.VertsX + vx / patch;
+                RectInt r;
+                if (!patches.TryGetValue(key, out r)) r = new RectInt(vx, vz, 0, 0);
+                r.SetMinMax(Vector2Int.Min(r.min, new Vector2Int(vx, vz)), Vector2Int.Max(r.max, new Vector2Int(vx, vz)));
+                patches[key] = r;
+            }
+            foreach (RectInt r in patches.Values)
+                TerrainView.Sync(Mathf.Max(0, r.xMin - 2), Mathf.Max(0, r.yMin - 2), Mathf.Min(_grid.CellsX, r.xMax + 2), Mathf.Min(_grid.CellsZ, r.yMax + 2));
+        }
+
+        /// <summary>Playing alone: back where they were, with what they had.</summary>
+        void PutPlayerBack()
+        {
+            if (Save == null || NetMode.On) return;
+            _me = WorldSave.PlayerKey(NetMode.Secret, NetMode.PlayerName);
+            _savedAt = Rig.Player.transform.position;
+            SavedPlayer p = Save.PlayerOf(_me);
+            if (p == null) return;
+            Tool.Pack.Set(p.Units);
+            _savedAt = StandAgain(p.Feet);
+            Rig.Place(_savedAt, p.Yaw);
+        }
+
+        /// <summary>Playing alone, every frame that changed something. A server does its own.</summary>
+        void LateUpdate()
+        {
+            if (Save == null || NetMode.On || _saveFailed) return;
+            bool dug = Tool.Edits != _savedEdits, place = Time.unscaledTime >= _nextPlace;
+            if (place) _nextPlace = Time.unscaledTime + 5f;
+            if (dug || place && (Rig.Player.transform.position - _savedAt).sqrMagnitude > 0.25f) NoteMe();
+            _savedEdits = Tool.Edits;
+
+            try { Save.Commit(); }
+            catch (System.Exception e) when (e is System.IO.IOException || e is System.UnauthorizedAccessException)
+            {
+                _saveFailed = true;
+                Debug.LogError("[NativeHybrid] this world can no longer be saved: " + e.Message);
+            }
+        }
+
+        /// <summary>Something the player must be told while they play, or null.</summary>
+        public string SaveTrouble { get { return _saveFailed ? "THIS WORLD IS NO LONGER BEING SAVED. The disk may be full. Nothing from now on will be kept." : null; } }
+
+        void NoteMe()
+        {
+            _savedAt = Rig.Player.transform.position;
+            Save.Note(_me, NetMode.PlayerName, Tool.Pack, _savedAt, Rig.Player.Yaw);
+        }
+
+        void OnApplicationQuit()
+        {
+            if (Save != null && !NetMode.On && !_saveFailed && Rig != null && Rig.Player != null) NoteMe();
+        }
+
+        void OnDestroy()
+        {
+            SpanMeshBuilder.Surface = null;
+            if (_dressing != null) _dressing.Dispose();
+            CloseSave();
+        }
+
+        void CloseSave()
+        {
+            if (Save == null) return;
+            if (!NetMode.On && !_saveFailed && Rig != null && Rig.Player != null) NoteMe();
+            try { Save.Dispose(); }
+            catch (System.Exception e) when (e is System.IO.IOException || e is System.UnauthorizedAccessException)
+            {
+                Debug.LogError("[NativeHybrid] the last few moments could not be saved: " + e.Message);
+            }
+            Save = null;
+        }
+
+        /// <summary>On the ground above a point, or down the shaft if it has been dug open.</summary>
+        public Vector3 Stand(Vector3 at)
+        {
+            at.y = World.GroundMetresAt(at.x, at.z);
+            while (at.y > World.Settings.FloorMetres + 0.1f && !World.SolidAt(at + Vector3.down * 0.1f)) at.y -= 0.1f;
+            at.y += 0.3f;
+            return at;
+        }
+
+        /// <summary>Where someone last stood, unless there is ground there now: the map may have changed, or a roof been filled.</summary>
+        public Vector3 StandAgain(Vector3 feet)
+        {
+            for (float up = 0.2f; up < 1.8f; up += 0.2f) if (World.SolidAt(feet + Vector3.up * up)) return Stand(feet);
+            return feet + Vector3.up * 0.05f;
         }
 
         /// <summary>Which map the ground came from, and which version of it.</summary>
@@ -700,7 +855,8 @@ namespace Terraform.Play
             if (InputCompat.MarkersPressed) ShowMarkers = !ShowMarkers;
             if (InputCompat.PanelPressed) ShowPanel = !ShowPanel;
 
-            if (InputCompat.SpanResolutionPressed && !NetMode.On)
+            if (InputCompat.SpanResolutionPressed && Save != null) Tool.SetNote("block size is fixed in a saved world");
+            else if (InputCompat.SpanResolutionPressed && !NetMode.On)
             {
                 ColumnSizeIndex = ColumnSizeIndex + 1 < ColumnSizes.Length ? ColumnSizeIndex + 1 : CoarsestColumnIndex;
                 BuildUnderground();
@@ -773,12 +929,6 @@ namespace Terraform.Play
         [System.NonSerialized] public bool ShowHeatmap;
 
         public OreHeatmap Heatmap { get; private set; }
-
-        void OnDestroy()
-        {
-            SpanMeshBuilder.Surface = null;
-            if (_dressing != null) _dressing.Dispose();
-        }
 
         // ---- scene furniture ----------------------------------------------------------------------
 

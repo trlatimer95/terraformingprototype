@@ -183,7 +183,7 @@ namespace Terraform.Span
         // column in the world. They cannot change while it is being built, so each is looked up once.
         const int Border = 2;
         static int _cx0, _cz0, _cw, _ch;
-        static List<MaterialSpan>[] _spans = new List<MaterialSpan>[0];
+        static SpanColumn[] _spans = new SpanColumn[0];
         static int[] _tops = new int[0];
 
         static void Remember(SpanGrid grid, int x0, int z0, int w, int h)
@@ -191,7 +191,7 @@ namespace Terraform.Span
             _cx0 = x0; _cz0 = z0; _cw = w; _ch = h;
             if (_spans.Length < w * h)
             {
-                _spans = new List<MaterialSpan>[w * h];
+                _spans = new SpanColumn[w * h];
                 _tops = new int[w * h];
             }
 
@@ -199,12 +199,12 @@ namespace Terraform.Span
                 for (int i = 0; i < w; i++)
                 {
                     int cx = x0 + i, cz = z0 + j, k = j * w + i;
-                    _spans[k] = grid.InBounds(cx, cz) ? grid.Column(cx, cz) : null;
+                    _spans[k] = grid.InBounds(cx, cz) ? grid.Column(cx, cz) : new SpanColumn();
                     _tops[k] = Surface == null ? int.MinValue : Surface.TopMm(cx, cz);
                 }
         }
 
-        static List<MaterialSpan> Column(SpanGrid grid, int cx, int cz) { return _spans[(cz - _cz0) * _cw + cx - _cx0]; }
+        static SpanColumn Column(SpanGrid grid, int cx, int cz) { return _spans[(cz - _cz0) * _cw + cx - _cx0]; }
         static int TopMm(int cx, int cz) { return _tops[(cz - _cz0) * _cw + cx - _cx0]; }
 
         /// <summary>
@@ -235,7 +235,7 @@ namespace Terraform.Span
                 {
                     if (!grid.InBounds(cx, cz)) continue;
 
-                    List<MaterialSpan> column = Column(grid, cx, cz);
+                    SpanColumn column = Column(grid, cx, cz);
                     if (column.Count == 0) continue;
 
                     float wx = grid.WorldX(cx) - localOrigin.x;
@@ -443,7 +443,7 @@ namespace Terraform.Span
             return SpanGrid.ToMetres(GroupMean(n, ownBottomMm)) - localY;
         }
 
-        static int NearestOpenBottom(List<MaterialSpan> column, int targetMm)
+        static int NearestOpenBottom(SpanColumn column, int targetMm)
         {
             int best = int.MinValue;
             int bestDelta = int.MaxValue;
@@ -467,7 +467,7 @@ namespace Terraform.Span
         /// a tunnel floor and the ground far above it -- and averaging the wrong one would
         /// pull a cave floor toward the sky.
         /// </summary>
-        static int NearestOpenTop(List<MaterialSpan> column, int targetMm)
+        static int NearestOpenTop(SpanColumn column, int targetMm)
         {
             int best = int.MinValue;
             int bestDelta = int.MaxValue;
@@ -749,7 +749,7 @@ namespace Terraform.Span
         }
 
         /// <summary>[bottom,top) minus every solid interval the neighbouring column holds.</summary>
-        static void Subtract(List<MaterialSpan> neighbour, int bottom, int top, List<Vector2Int> results)
+        static void Subtract(SpanColumn neighbour, int bottom, int top, List<Vector2Int> results)
         {
             int cursor = bottom;
 

@@ -18,7 +18,7 @@ namespace Terraform.Net
 
     public static class NetFormat
     {
-        public const int Version = 3;
+        public const int Version = 4;
         public const ushort Port = 7777;
 
         public static void WriteDig(NetWriter w, DigRequest q)

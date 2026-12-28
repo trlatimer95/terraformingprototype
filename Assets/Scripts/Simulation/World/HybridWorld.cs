@@ -96,16 +96,16 @@ namespace Terraform.Simulation
         /// The recorded surface of every column that has been materialised, by index; absent reads
         /// as int.MinValue. Sparse for the same reason the spans are: a dense array was 64 MB at 4 km.
         /// </summary>
-        readonly Dictionary<int, int> _surfaceMm = new Dictionary<int, int>();
+        readonly PagedGrid<int> _surfaceMm;
 
         int Surface(int index)
         {
-            int mm;
-            return _surfaceMm.TryGetValue(index, out mm) ? mm : int.MinValue;
+            return _surfaceMm[index];
         }
 
         void SetSurface(int index, int mm)
         {
+            if (Spans.Touched != null) Spans.Touched.Add(index);
             _surfaceMm[index] = mm;
         }
         readonly bool[] _ceded;
@@ -142,6 +142,8 @@ namespace Terraform.Simulation
 
 
 
+            _surfaceMm = new PagedGrid<int>(Spans.ColumnsX, Spans.ColumnsZ, int.MinValue);
+            _rockHeadMm = new PagedGrid<int>(ground.CellsX, ground.CellsZ, int.MinValue);
             _ceded = new bool[BricksX * BricksZ];
             Blocks = new GroundBlocks(this);
         }
@@ -153,12 +155,12 @@ namespace Terraform.Simulation
         /// Rock head of each cell when its ground was first stored, by cell. Veins are measured from it,
         /// so it must not move when the surface above is dug away or built up.
         /// </summary>
-        readonly Dictionary<int, int> _rockHeadMm = new Dictionary<int, int>();
+        readonly PagedGrid<int> _rockHeadMm;
 
         public int RockHeadMm(int cx, int cz)
         {
-            int mm;
-            return _rockHeadMm.TryGetValue(cz * Ground.CellsX + cx, out mm) ? mm : NaturalRockHeadMm(cx, cz);
+            int mm = _rockHeadMm[cz * Ground.CellsX + cx];
+            return mm != int.MinValue ? mm : NaturalRockHeadMm(cx, cz);
         }
 
         int NaturalRockHeadMm(int cx, int cz)
@@ -269,7 +271,7 @@ namespace Terraform.Simulation
             int i = ColIndex(colX, colZ);
             if (Surface(i) == int.MinValue) return false;
 
-            List<MaterialSpan> column = Spans.Column(colX, colZ);
+            SpanColumn column = Spans.Column(colX, colZ);
             return column.Count == 0 || column[column.Count - 1].TopMm < Surface(i);
         }
 
@@ -324,8 +326,11 @@ namespace Terraform.Simulation
             if (Surface(i) != int.MinValue) return;
 
             int cell = colZ / ColumnsPerCell * Ground.CellsX + colX / ColumnsPerCell;
-            if (!_rockHeadMm.ContainsKey(cell))
+            if (_rockHeadMm[cell] == int.MinValue)
+            {
                 _rockHeadMm[cell] = NaturalRockHeadMm(colX / ColumnsPerCell, colZ / ColumnsPerCell);
+                if (TouchedCells != null) TouchedCells.Add(cell);
+            }
 
             int floor = Spans.FloorMm;
             int top, soil, sub;
@@ -415,6 +420,7 @@ namespace Terraform.Simulation
 
             _ceded[b] = true;
             CededBricks++;
+            if (TouchedBricks != null) TouchedBricks.Add(b);
             MarkDirty(bx, bz);
         }
 
@@ -425,10 +431,34 @@ namespace Terraform.Simulation
 
         public void ClearDirty() { _dirty.Clear(); }
 
+        // ---- saving --------------------------------------------------------------
+
+        /// <summary>Cells first stored, and bricks first dug, since a save last looked. Null when nothing is saving.</summary>
+        public HashSet<int> TouchedCells, TouchedBricks;
+
+        /// <summary>Every cell with stored ground, and where its rock began when it was first stored.</summary>
+        public IEnumerable<KeyValuePair<int, int>> StoredRockHeads
+        {
+            get { foreach (KeyValuePair<int, int> c in _rockHeadMm.Pages) if (c.Value != int.MinValue) yield return c; }
+        }
+
+        public void RestoreRockHead(int cell, int mm) { _rockHeadMm[cell] = mm; }
+
+        /// <summary>Put a saved column back. Mark what is drawn afterwards, once, with ReceiveCeded.</summary>
+        public void RestoreColumn(int index, int surfaceMm, List<MaterialSpan> spans)
+        {
+            if (Surface(index) == int.MinValue) MaterialisedColumns++;
+            SetSurface(index, surfaceMm);
+            Spans.Set(index % Spans.ColumnsX, index / Spans.ColumnsX, spans);
+        }
+
         // ---- a player's copy -----------------------------------------------------
 
         /// <summary>Every column with stored ground, by index.</summary>
-        public IEnumerable<int> StoredColumns { get { return _surfaceMm.Keys; } }
+        public IEnumerable<int> StoredColumns
+        {
+            get { foreach (KeyValuePair<int, int> c in _surfaceMm.Pages) if (c.Value != int.MinValue) yield return c.Key; }
+        }
 
         /// <summary>The server says this brick is dug ground. Its columns follow; nothing is worked out here.</summary>
         public void ReceiveCeded(int brick)
@@ -500,7 +530,7 @@ namespace Terraform.Simulation
                     int i = ColIndex(cx, cz);
                     if (Surface(i) == int.MinValue) continue;
 
-                    List<MaterialSpan> column = Spans.Column(cx, cz);
+                    SpanColumn column = Spans.Column(cx, cz);
                     if (column.Count < 2) continue;      // no void: nothing to break into
                     if (column[column.Count - 1].TopMm != Surface(i)) continue;   // not capped
 
@@ -548,7 +578,7 @@ namespace Terraform.Simulation
                     int newSurface = SurfaceMmAt(cx, cz);
                     if (newSurface == oldSurface) continue;
 
-                    List<MaterialSpan> column = Spans.Column(cx, cz);
+                    SpanColumn column = Spans.Column(cx, cz);
                     bool capped = column.Count > 0 && column[column.Count - 1].TopMm == oldSurface;
 
                     // A column mined open from above is no longer the surface's to move.
@@ -583,7 +613,7 @@ namespace Terraform.Simulation
         /// </summary>
         void TakeLeftovers(int cx, int cz, int most, ref int lo, ref int hi)
         {
-            List<MaterialSpan> column = Spans.Column(cx, cz);
+            SpanColumn column = Spans.Column(cx, cz);
             for (int i = 0; i < column.Count; )
             {
                 int bottom = column[i].BottomMm, top = column[i].TopMm;
@@ -679,7 +709,7 @@ namespace Terraform.Simulation
 
                     if (followSurface)
                     {
-                        List<MaterialSpan> column = Spans.Column(cx, cz);
+                        SpanColumn column = Spans.Column(cx, cz);
                         if (column.Count == 0) continue;
 
                         // A little above the top, so nothing survives as a paper-thin skin
@@ -746,7 +776,7 @@ namespace Terraform.Simulation
                 {
                     if (!Spans.InBounds(cx, cz)) continue;
 
-                    List<MaterialSpan> column = Spans.Column(cx, cz);
+                    SpanColumn column = Spans.Column(cx, cz);
                     for (int i = 0; i < column.Count; i++)
                         total += SpanGrid.ToMetres(column[i].HeightMm) * area;
                 }

@@ -96,13 +96,13 @@ namespace Terraform.EditorTools
         static bool StartServer()
         {
             if (Running().Any()) { Tell("A server or player is already running. Use Stop Server and Players first."); return false; }
-            Launch(World + "-batchmode -nographics -heightWrite server -server", "server");
+            Launch(World + "-batchmode -nographics -heightWrite server -server -worldSave \"" + Terraform.Save.Worlds.Folder("Test server") + "\"", "server");
             return true;
         }
 
         static void StartPlayer(int n)
         {
-            Launch(World + "-connect 127.0.0.1 -screen-fullscreen 0 -screen-width 1280 -screen-height 720", "player" + (n + 1));
+            Launch(World + "-connect 127.0.0.1 -screen-fullscreen 0 -screen-width 1280 -screen-height 720 -name \"Player " + (n + 1) + "\"", "player" + (n + 1));
         }
 
         static void Launch(string arguments, string log)

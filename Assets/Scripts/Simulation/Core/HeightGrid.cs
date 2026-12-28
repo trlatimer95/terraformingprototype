@@ -92,6 +92,19 @@ namespace Terraform.Core
         /// </summary>
         public void TrackChanges() { _original = new System.Collections.Generic.Dictionary<int, ushort>(); }
 
+        /// <summary>Tells one map from another version of it, when there is no bake to ask.</summary>
+        public ulong Fingerprint()
+        {
+            ulong h = 14695981039346656037UL;
+            unchecked { for (int i = 0; i < _heights.Length; i++) h = (h ^ _heights[i]) * 1099511628211UL; }
+            return h;
+        }
+
+        public bool Tracking { get { return _original != null; } }
+
+        /// <summary>Vertices written since a save last looked, or null when nothing is saving this ground.</summary>
+        public System.Collections.Generic.HashSet<int> Touched;
+
         public int ChangedVertices { get { return _original == null ? 0 : _original.Count; } }
 
         /// <summary>Changed vertices by index, row by row, with the height each had originally.</summary>
@@ -123,6 +136,7 @@ namespace Terraform.Core
         {
             int i = Index(vx, vz);
             if (_original != null && _heights[i] != raw) Note(i, _heights[i], raw);
+            if (Touched != null) Touched.Add(i);
             _heights[i] = raw;
             Version++;
         }

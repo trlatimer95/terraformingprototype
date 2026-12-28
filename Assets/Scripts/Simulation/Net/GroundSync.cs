@@ -47,7 +47,7 @@ namespace Terraform.Net
         {
             int x = column % hybrid.Spans.ColumnsX, z = column / hybrid.Spans.ColumnsX;
             ulong h = Item((ulong)column, (uint)hybrid.TopMm(x, z));
-            List<MaterialSpan> spans = hybrid.Spans.Column(x, z);
+            SpanColumn spans = hybrid.Spans.Column(x, z);
             for (int i = 0; i < spans.Count; i++)
                 h = Item(h, (ulong)(uint)spans[i].BottomMm << 32 ^ (uint)spans[i].TopMm ^ (ulong)spans[i].Material << 56);
             return h;
@@ -69,7 +69,7 @@ namespace Terraform.Net
             return sum;
         }
 
-        internal static ulong OfLooks(Dictionary<long, byte> looks)
+        internal static ulong OfLooks(IEnumerable<KeyValuePair<long, byte>> looks)
         {
             ulong sum = 0;
             foreach (KeyValuePair<long, byte> look in looks) if (look.Value != SpanMaterials.Rock) sum += Item((ulong)look.Key, look.Value);
@@ -95,23 +95,71 @@ namespace Terraform.Net
 
         // What players have been told, so a change is found by comparison and nothing is sent twice.
         readonly Dictionary<int, ushort> _heights = new Dictionary<int, ushort>();
-        readonly Dictionary<int, ulong> _columns = new Dictionary<int, ulong>();
+        readonly PagedGrid<ulong> _columns;                 // 0: not theirs to know about yet. 1: about to be told
+        const ulong Untold = 1;
+
+        // The digest of what players were told, kept up as they are told it. Working it out afresh reads
+        // everything ever dug, which in an old world would stop the server for seconds each time.
+        ulong _heightSum, _columnSum, _lookSum;
+
+        ulong HeightItem(int i, ushort raw)
+        {
+            HeightGrid g = _world.Grid;
+            return raw == g.OriginalRaw(i % g.VertsX, i / g.VertsX) ? 0 : GroundDigest.Item((ulong)i, raw);
+        }
+
         readonly HashSet<int> _bricks = new HashSet<int>();
-        readonly Dictionary<long, byte> _looks = new Dictionary<long, byte>();
+        readonly ShardedMap<byte> _looks = new ShardedMap<byte>();
 
         readonly List<int> _newHeights = new List<int>(), _newColumns = new List<int>(), _newBricks = new List<int>();
         readonly List<long> _newLooks = new List<long>();
         readonly HashSet<int> _candidates = new HashSet<int>(), _cells = new HashSet<int>();
-        readonly Dictionary<long, bool> _air = new Dictionary<long, bool>();
+        readonly Dictionary<int, CellAir> _air = new Dictionary<int, CellAir>();
 
         public GroundSender(TerrainWorld world)
         {
             _world = world;
             _hybrid = world.Hybrid;
-            world.Grid.TrackChanges();
+            _columns = new PagedGrid<ulong>(_hybrid.Spans.ColumnsX, _hybrid.Spans.ColumnsZ, 0);
+            if (!world.Grid.Tracking) world.Grid.TrackChanges();
+
+            // Ground a saved world was dug into before anyone here had joined.
+            foreach (KeyValuePair<int, ushort> v in world.Grid.Changed)
+            {
+                ushort raw = _heights[v.Key] = world.Grid.GetRaw(v.Key % world.Grid.VertsX, v.Key / world.Grid.VertsX);
+                _heightSum += HeightItem(v.Key, raw);
+            }
+            var dug = new List<int>();
+            for (int b = 0; b < _hybrid.BricksX * _hybrid.BricksZ; b++)
+                if (_hybrid.BrickCeded(b % _hybrid.BricksX, b / _hybrid.BricksX)) dug.Add(b);
+            // A few at a time: gathering all of an old world at once would leave behind lists as big as the world.
+            const int batch = 64;
+            for (int i = 0; i < dug.Count; i += batch)
+            {
+                CollectColumns(dug.GetRange(i, Mathf.Min(batch, dug.Count - i)));
+                _newColumns.Clear(); _newBricks.Clear();
+            }
+            // Then the walls, once for each cell now that every column is known.
+            int cells = _hybrid.CellsPerBrick;
+            for (int i = 0; i < dug.Count; i += batch)
+            {
+                _cells.Clear();
+                for (int n = i; n < Mathf.Min(i + batch, dug.Count); n++)
+                {
+                    int cx = dug[n] % _hybrid.BricksX * cells, cz = dug[n] / _hybrid.BricksX * cells;
+                    for (int z = cz - 1; z <= cz + cells; z++)
+                        for (int x = cx - 1; x <= cx + cells; x++)
+                        {
+                            bool ring = x < cx || z < cz || x >= cx + cells || z >= cz + cells;
+                            if (x >= 0 && z >= 0 && x < _hybrid.Ground.CellsX && z < _hybrid.Ground.CellsZ && !(ring && _hybrid.CellCeded(x, z))) AddCell(x, z);
+                        }
+                }
+                Look();
+                _newLooks.Clear();
+            }
         }
 
-        public int Columns { get { return _columns.Count; } }
+        public int Columns { get; private set; }
 
         /// <summary>One message with everything that changed, or null. Call before collision clears the server's lists.</summary>
         public byte[] Changes(DigServer server)
@@ -127,6 +175,7 @@ namespace Terraform.Net
                         ushort now = grid.GetRaw(vx, vz), told;
                         if (!_heights.TryGetValue(i, out told)) told = grid.OriginalRaw(vx, vz);
                         if (now == told) continue;
+                        _heightSum += HeightItem(i, now) - HeightItem(i, told);
                         _heights[i] = now;
                         _newHeights.Add(i);
                     }
@@ -137,6 +186,12 @@ namespace Terraform.Net
         }
 
         void Collect(IEnumerable<int> bricks)
+        {
+            CollectColumns(bricks);
+            CollectLooks();
+        }
+
+        void CollectColumns(IEnumerable<int> bricks)
         {
             _candidates.Clear();
             int per = _hybrid.ColumnsPerBrick;
@@ -154,26 +209,31 @@ namespace Terraform.Net
                     {
                         if (!_hybrid.Spans.InBounds(x, z)) continue;
                         int column = z * _hybrid.Spans.ColumnsX + x;
-                        if (fresh && !_columns.ContainsKey(column)) _columns[column] = 0;
-                        if (_columns.ContainsKey(column)) _candidates.Add(column);
+                        if (_columns[column] == 0)
+                        {
+                            if (!fresh) continue;
+                            _columns[column] = Untold;
+                            Columns++;
+                        }
+                        _candidates.Add(column);
                     }
             }
 
             foreach (int column in _candidates)
             {
                 ulong now = GroundDigest.Column(_hybrid, column);
-                if (_columns[column] == now) continue;
+                ulong told = _columns[column];
+                if (told == now) continue;
+                _columnSum += now - (told == Untold ? 0 : told);
                 _columns[column] = now;
                 _newColumns.Add(column);
             }
-            CollectLooks();
         }
 
         /// <summary>What shows on walls: every block with air in it or beside it, near a column that changed.</summary>
         void CollectLooks()
         {
             _cells.Clear();
-            _air.Clear();
             int per = _hybrid.ColumnsPerCell, across = _hybrid.Ground.CellsX;
 
             foreach (int column in _newColumns)
@@ -184,69 +244,127 @@ namespace Terraform.Net
                     {
                         int x = cx + i, z = cz + j;
                         if (x < 0 || z < 0 || x >= across || z >= _hybrid.Ground.CellsZ) continue;
-                        if (_columns.ContainsKey(z * per * _hybrid.Spans.ColumnsX + x * per)) _cells.Add(z * across + x);
+                        AddCell(x, z);
                     }
             }
+            Look();
+        }
 
+        /// <summary>Only cells players have been told about: the rest are still whole ground to them.</summary>
+        void AddCell(int cx, int cz)
+        {
+            int per = _hybrid.ColumnsPerCell;
+            if (_columns[cz * per * _hybrid.Spans.ColumnsX + cx * per] != 0) _cells.Add(cz * _hybrid.Ground.CellsX + cx);
+        }
+
+        void Look()
+        {
+            _air.Clear();
+            int per = _hybrid.ColumnsPerCell, across = _hybrid.Ground.CellsX;
             foreach (int cell in _cells)
             {
                 int cx = cell % across, cz = cell / across;
-                int lowest = int.MaxValue, highest = int.MinValue;
+                CellAir own = AirOf(cx, cz);
+                if (own.Highest == int.MinValue) continue;
+
+                int lowest = int.MaxValue;
                 for (int j = -1; j <= 1; j++)
-                    for (int i = -1; i <= 1; i++) Reach(cx + i, cz + j, i == 0 && j == 0, ref lowest, ref highest);
-                if (highest == int.MinValue) continue;
+                    for (int i = -1; i <= 1; i++) lowest = Mathf.Min(lowest, AirOf(cx + i, cz + j).Lowest);
+                bool vein = _hybrid.Blocks.VeinNear(cx, cz);
+                CellAir west = AirOf(cx - 1, cz), east = AirOf(cx + 1, cz), south = AirOf(cx, cz - 1), north = AirOf(cx, cz + 1);
 
-                for (int level = GroundBlocks.LevelOf(lowest) - 1; level <= GroundBlocks.LevelOf(highest); level++)
+                for (int level = GroundBlocks.LevelOf(lowest) - 1; level <= GroundBlocks.LevelOf(own.Highest); level++)
                 {
-                    if (!Air(cx, cz, level) && !Air(cx - 1, cz, level) && !Air(cx + 1, cz, level) && !Air(cx, cz - 1, level)
-                        && !Air(cx, cz + 1, level) && !Air(cx, cz, level - 1) && !Air(cx, cz, level + 1)) continue;
+                    if (!own.At(level) && !west.At(level) && !east.At(level) && !south.At(level) && !north.At(level)
+                        && !own.At(level - 1) && !own.At(level + 1)) continue;
 
-                    byte look = _hybrid.Blocks.SlotAt(cx * per, cz * per, level * GroundBlocks.BlockMm, SpanMaterials.Rock), told;
                     long key = _hybrid.Blocks.Key(cx, cz, level);
+                    BlockMix worked;
+                    byte look = vein || _hybrid.Blocks.TryChanged(key, out worked)
+                        ? _hybrid.Blocks.SlotAt(cx * per, cz * per, level * GroundBlocks.BlockMm, SpanMaterials.Rock) : SpanMaterials.Rock, told;
                     if (!_looks.TryGetValue(key, out told)) told = SpanMaterials.Rock;
                     if (look == told) continue;
+                    _lookSum += LookItem(key, look) - LookItem(key, told);
                     _looks[key] = look;
                     _newLooks.Add(key);
                 }
             }
+            _airUsed = 0;
         }
 
-        /// <summary>The lowest air near a cell, and the top of its own ground.</summary>
-        void Reach(int cx, int cz, bool own, ref int lowest, ref int highest)
+        /// <summary>Which half-metre levels of one cell have any air in them. Read once from its columns, then asked many times.</summary>
+        sealed class CellAir
         {
-            int per = _hybrid.ColumnsPerCell;
+            /// <summary>The lowest air in ground that has been dug near, and the top of it.</summary>
+            public int Lowest, Highest;
+
+            int _from, _above, _below;
+            readonly List<ulong> _bits = new List<ulong>();
+
+            public void Clear(int from) { Lowest = _above = int.MaxValue; Highest = _below = int.MinValue; _from = from; _bits.Clear(); }
+            public void Above(int level) { _above = Mathf.Min(_above, level); }
+            public void Below(int level) { _below = Mathf.Max(_below, level); }
+
+            public void Between(int first, int last)
+            {
+                for (int i = first - _from; i <= last - _from; i++)
+                {
+                    while (_bits.Count <= i >> 6) _bits.Add(0);
+                    _bits[i >> 6] |= 1UL << (i & 63);
+                }
+            }
+
+            public bool At(int level)
+            {
+                if (level >= _above || level <= _below) return true;
+                int i = level - _from;
+                return i >= 0 && i >> 6 < _bits.Count && (_bits[i >> 6] >> (i & 63) & 1) != 0;
+            }
+        }
+
+        readonly List<CellAir> _airPool = new List<CellAir>();
+        int _airUsed;
+
+        // Off the edge of the world there is nothing, not even air.
+        static readonly CellAir Outside = Nothing();
+        static CellAir Nothing() { var a = new CellAir(); a.Clear(0); return a; }
+
+        CellAir AirOf(int cx, int cz)
+        {
+            if (cx < 0 || cz < 0 || cx >= _hybrid.Ground.CellsX || cz >= _hybrid.Ground.CellsZ) return Outside;
+            int cell = cz * _hybrid.Ground.CellsX + cx;
+            CellAir air;
+            if (_air.TryGetValue(cell, out air)) return air;
+
+            if (_airUsed == _airPool.Count) _airPool.Add(new CellAir());
+            _air[cell] = air = _airPool[_airUsed++];
+            int per = _hybrid.ColumnsPerCell, floor = _hybrid.Spans.FloorMm;
+            air.Clear(GroundBlocks.LevelOf(floor));
+
             for (int j = 0; j < per; j++)
                 for (int i = 0; i < per; i++)
                 {
                     int x = cx * per + i, z = cz * per + j;
-                    if (!_hybrid.Spans.InBounds(x, z) || !_hybrid.IsMaterialised(x, z)) continue;
-                    List<MaterialSpan> spans = _hybrid.Spans.Column(x, z);
-                    int solid = _hybrid.Spans.FloorMm;
-                    for (int s = 0; s < spans.Count && spans[s].BottomMm <= solid; s++) solid = spans[s].TopMm;
-                    lowest = Mathf.Min(lowest, solid);
-                    if (own && spans.Count > 0) highest = Mathf.Max(highest, spans[spans.Count - 1].TopMm);
-                }
-        }
+                    if (!_hybrid.IsMaterialised(x, z)) { air.Above(GroundBlocks.LevelOf(_hybrid.SurfaceMmAt(x, z))); continue; }
 
-        bool Air(int cx, int cz, int level)
-        {
-            if (cx < 0 || cz < 0 || cx >= _hybrid.Ground.CellsX || cz >= _hybrid.Ground.CellsZ) return false;
-            long key = _hybrid.Blocks.Key(cx, cz, level);
-            bool air;
-            if (_air.TryGetValue(key, out air)) return air;
+                    SpanColumn spans = _hybrid.Spans.Column(x, z);
+                    if (spans.Count == 0) { air.Above(int.MinValue); air.Lowest = Mathf.Min(air.Lowest, floor); continue; }
 
-            int per = _hybrid.ColumnsPerCell, lo = level * GroundBlocks.BlockMm, hi = lo + GroundBlocks.BlockMm;
-            for (int j = 0; j < per && !air; j++)
-                for (int i = 0; i < per && !air; i++)
-                {
-                    int x = cx * per + i, z = cz * per + j;
-                    if (!_hybrid.IsMaterialised(x, z)) { air = hi > _hybrid.SurfaceMmAt(x, z); continue; }
-                    int solid = 0;
-                    List<MaterialSpan> spans = _hybrid.Spans.Column(x, z);
-                    for (int s = 0; s < spans.Count; s++) solid += Mathf.Max(0, Mathf.Min(spans[s].TopMm, hi) - Mathf.Max(spans[s].BottomMm, lo));
-                    air = solid < GroundBlocks.BlockMm;
+                    int solid = floor, top = spans[0].BottomMm;
+                    bool open = false;
+                    air.Below(GroundBlocks.LevelOf(top - 1));
+                    foreach (MaterialSpan s in spans)
+                    {
+                        if (s.BottomMm > top) air.Between(GroundBlocks.LevelOf(top), GroundBlocks.LevelOf(s.BottomMm - 1));
+                        if (s.BottomMm > solid) open = true;
+                        if (!open) solid = s.TopMm;
+                        top = s.TopMm;
+                    }
+                    air.Above(GroundBlocks.LevelOf(top));
+                    air.Lowest = Mathf.Min(air.Lowest, solid);
+                    air.Highest = Mathf.Max(air.Highest, top);
                 }
-            return _air[key] = air;
+            return air;
         }
 
         /// <summary>
@@ -266,7 +384,8 @@ namespace Terraform.Net
                 messages.Add(Encode(heights.GetRange(i, Mathf.Min(batch, heights.Count - i)), none, none, noLooks));
             if (_bricks.Count > 0) messages.Add(Encode(none, new List<int>(_bricks), none, noLooks));
 
-            var columns = new List<int>(_columns.Keys);
+            var columns = new List<int>(Columns);
+            foreach (KeyValuePair<int, ulong> c in _columns.Pages) if (c.Value != 0) columns.Add(c.Key);
             columns.Sort();
             for (int i = 0; i < columns.Count; i += batch)
                 messages.Add(Encode(none, none, columns.GetRange(i, Mathf.Min(batch, columns.Count - i)), noLooks));
@@ -278,11 +397,22 @@ namespace Terraform.Net
             return messages;
         }
 
-        /// <summary>Taken from the world itself, not from what was sent, so a change that was missed shows up.</summary>
+        static ulong LookItem(long key, byte look) { return look == SpanMaterials.Rock ? 0 : GroundDigest.Item((ulong)key, look); }
+
+        /// <summary>What players should have, at no cost however much has been dug. Good for checking them, not this.</summary>
+        public GroundDigest Told()
+        {
+            return new GroundDigest { Heights = _heightSum, Columns = _columnSum, Looks = _lookSum, Bricks = GroundDigest.OfBricks(_hybrid, _bricks) };
+        }
+
+        /// <summary>
+        /// Taken from the world itself, not from what was sent, so a change that was missed shows up. It reads
+        /// everything ever dug: for tests.
+        /// </summary>
         public GroundDigest Digest()
         {
             var d = new GroundDigest { Heights = GroundDigest.OfHeights(_world.Grid), Looks = GroundDigest.OfLooks(_looks) };
-            foreach (int column in _columns.Keys) d.Columns += GroundDigest.Column(_hybrid, column);
+            foreach (KeyValuePair<int, ulong> c in _columns.Pages) if (c.Value != 0) d.Columns += GroundDigest.Column(_hybrid, c.Key);
             d.Bricks = GroundDigest.OfBricks(_hybrid, _bricks);
             return d;
         }
@@ -317,7 +447,7 @@ namespace Terraform.Net
                 last = c;
                 w.Count(_hybrid.TopMm(x, z) - floor);
 
-                List<MaterialSpan> spans = _hybrid.Spans.Column(x, z);
+                SpanColumn spans = _hybrid.Spans.Column(x, z);
                 w.Count(spans.Count);
                 int top = floor;
                 for (int s = 0; s < spans.Count; s++)
@@ -461,6 +591,13 @@ namespace Terraform.Net
         readonly Dictionary<int, ulong> _columns = new Dictionary<int, ulong>();
         readonly HashSet<int> _bricks = new HashSet<int>();
         readonly Dictionary<long, byte> _looks = new Dictionary<long, byte>();
+
+        /// <summary>Written down, to hold against a save after the server has been killed.</summary>
+        public void Dump(TextWriter to)
+        {
+            foreach (KeyValuePair<int, ushort> h in _heights) to.WriteLine("H " + h.Key + " " + h.Value);
+            foreach (KeyValuePair<int, ulong> c in _columns) to.WriteLine("C " + c.Key + " " + c.Value.ToString("x16"));
+        }
 
         public GroundPicture(TerrainWorld world) { _original = world.Grid; _floor = world.Hybrid.Spans.FloorMm; }
 

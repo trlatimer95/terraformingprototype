@@ -158,6 +158,9 @@ namespace Terraform.Play
                                  soil + d.Depth, soil, d.Depth, TerrainWorld.HeadingName(d.Heading), d.Length);
         }
 
+        /// <summary>Stand exactly here, as when a saved world is opened again.</summary>
+        public void Place(Vector3 at, float yaw) { Teleport(at, Quaternion.Euler(0f, yaw, 0f)); }
+
         void Teleport(Vector3 position, Quaternion rotation)
         {
             var cc = Player.GetComponent<CharacterController>();

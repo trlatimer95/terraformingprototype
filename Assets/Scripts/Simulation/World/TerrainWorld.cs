@@ -778,7 +778,7 @@ namespace Terraform.Simulation
                 {
                     for (int x = cx0 * per; x < (cx1 + 1) * per; x++)
                     {
-                        List<MaterialSpan> column = Hybrid.Spans.Column(x, z);
+                        SpanColumn column = Hybrid.Spans.Column(x, z);
                         if (column.Count == 0) continue;
                         lowest = Mathf.Min(lowest, column[column.Count - 1].TopMm);
                         highest = Mathf.Max(highest, column[column.Count - 1].TopMm);

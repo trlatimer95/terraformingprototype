@@ -171,6 +171,7 @@ namespace Terraform.Tests
             {
                 pair.Work(places[update % places.Count], 3);
                 pair.Send();
+                if (update % 50 == 0) Assert.IsTrue(pair.Sender.Digest().Equals(pair.Sender.Told()), "kept up, update " + update);
                 if (update % 50 == 0) Assert.IsTrue(pair.Sender.Digest().Equals(pair.Receiver.Digest()), "update " + update + ": " + pair.Sender.Digest().Difference(pair.Receiver.Digest()));
             }
 
@@ -186,6 +187,7 @@ namespace Terraform.Tests
             TerrainWorld late = World();
             var joined = new GroundReceiver(late);
             foreach (byte[] message in pair.Sender.Everything()) Pair.Give(joined, message);
+            Assert.IsTrue(pair.Sender.Digest().Equals(pair.Sender.Told()), "kept up: " + pair.Sender.Digest().Difference(pair.Sender.Told()));
             Assert.IsTrue(pair.Sender.Digest().Equals(joined.Digest()), "late: " + pair.Sender.Digest().Difference(joined.Digest()));
             AssertSame(pair.Real, late);
             Assert.AreEqual(0, DrawEverything(pair.Real, late).Different);

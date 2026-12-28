@@ -40,6 +40,7 @@ namespace Terraform.Play
             public bool Answered, Frozen;
             public uint Followed;
             public float FollowedAt, PlacedAt;
+            public int[] Welcomed, Carrying;
         }
 
         readonly List<Link> _links = new List<Link>();
@@ -98,6 +99,7 @@ namespace Terraform.Play
             Mark(0);
             for (int i = 0; i < _links.Count; i++) Listen(i, now);
             Mark(1);
+            if (_ledger != null && _joined > 0f && _links.All(l => l.Lost)) { WriteLedger(); return; }
             ShowGround();
             Mark(2);
 
@@ -246,6 +248,7 @@ namespace Terraform.Play
                     w.Text(_scene.MapName);
                     w.Count(_scene.MapFingerprint);
                     w.Text("Bot " + i);
+                    w.Text("bot secret " + i);
                     l.Peer.Send(w);
                 }
                 else if (e == NetworkEvent.Type.Disconnect && l.Answered && !l.Joined)
@@ -274,7 +277,13 @@ namespace Terraform.Play
             switch (kind)
             {
                 case NetMessage.Refused: Say("bot {0} turned away: {1}", i, r.Text()); l.Lost = true; break;
-                case NetMessage.Welcome: l.Greeted = true; break;
+                case NetMessage.Welcome:
+                    l.Greeted = true;
+                    r.Int(); r.Vector(); r.Float();
+                    for (int m = 0; m < _pack.Length; m++) _pack[m] = r.Signed();
+                    l.Welcomed = (int[])_pack.Clone();
+                    l.Carrying = (int[])_pack.Clone();
+                    break;
                 case NetMessage.Ground: Ground(i, l, r); break;
                 case NetMessage.Joined: Check(i, l, GroundDigest.Read(r)); l.Joined = true;
                     if (_joined > 0f) { _joinMs.Add((now - l.Dialled) * 1000f); _joinKb.Add(l.Peer.BytesIn / 1024f); }
@@ -295,6 +304,7 @@ namespace Terraform.Play
                         l.Asked.Remove(reply.Number);
                         if (reply.Applied) _applied++; else { _refusedByServer++; if (_refusedByServer <= 40) Say("refused at {0:0.0} s: bot {1} dig {2}: {3}", now - _joined, i, reply.Number, reply.Reason); }
                     }
+                    l.Carrying = (int[])_pack.Clone();
                     if (r.Left > 0 && r.Byte() == (byte)NetMessage.Ground) Ground(i, l, r);
                     break;
 
@@ -353,6 +363,26 @@ namespace Terraform.Play
             var bricks = new List<int>(_scene.World.Hybrid.Dirty);
             _scene.DugGround.Flush();
             _scene.DugGround.SyncHoles(bricks);
+        }
+
+        /// <summary>-loadLedger FILE: the server is going to be killed. Write down everything it had told anyone by then.</summary>
+        readonly string _ledger = NetMode.Text("-loadLedger", null);
+
+        void WriteLedger()
+        {
+            using (var to = new System.IO.StreamWriter(_ledger))
+            {
+                for (int i = 0; i < _links.Count; i++)
+                {
+                    to.WriteLine("W " + i + " " + string.Join(" ", _links[i].Welcomed));
+                    to.WriteLine("P " + i + " " + string.Join(" ", _links[i].Carrying));
+                }
+                _links[0].Picture.Dump(to);
+            }
+            int different = _links.Sum(l => l.Differences);
+            Say("LEDGER: the server went away {0:0.0} s in, after {1} digs; {2} ground checks, {3} different", Time.realtimeSinceStartup - _joined, _applied, _links.Sum(l => l.Checks), different);
+            enabled = false;
+            Application.Quit(different == 0 ? 0 : 1);
         }
 
         // ---- playing ------------------------------------------------------------------------------------------

@@ -36,6 +36,35 @@ namespace Terraform.Net
 
         public static string PlayerName { get; private set; } = Text("-name", "");
 
+        /// <summary>
+        /// Made once on each computer and never shown. A server keeps a player's things under this and their
+        /// name together, so nobody can have them by typing the same name.
+        /// </summary>
+        public static string Secret
+        {
+            get
+            {
+                if (_secret != null) return _secret;
+                _secret = Text("-secret", null) ?? UnityEngine.PlayerPrefs.GetString("secret", "");
+                if (_secret != "") return _secret;
+                _secret = System.Guid.NewGuid().ToString("N");
+                UnityEngine.PlayerPrefs.SetString("secret", _secret);
+                UnityEngine.PlayerPrefs.Save();
+                return _secret;
+            }
+        }
+        static string _secret;
+
+        /// <summary>The folder the start screen chose to keep the world in, or null to go by the command line.</summary>
+        public static string SaveFolder;
+
+        /// <summary>For playing alone: no server, but a name to keep things under.</summary>
+        public static void Alone(string name)
+        {
+            Address = null;
+            PlayerName = name;
+        }
+
         /// <summary>The baked world the start screen chose, or null to go by the command line.</summary>
         public static string World;
 
@@ -65,7 +94,7 @@ namespace Terraform.Net
         }
 
         /// <summary>Start a server beside this game and get ready to join it. Returns what went wrong, or null.</summary>
-        public static string Host(string world, string name, string password)
+        public static string Host(string world, string folder, string name, string password)
         {
             try
             {
@@ -73,6 +102,7 @@ namespace Terraform.Net
                 {
                     FileName = System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName,
                     Arguments = "-world " + world + " -batchmode -nographics -heightWrite server -server" + (Has("-menuPrivate") ? "" : " -public") + " -port " + HostPort
+                              + " -worldSave \"" + folder + "\""
                               + " -ownedBy " + System.Diagnostics.Process.GetCurrentProcess().Id
                               + " -logFile \"" + System.IO.Path.Combine(UnityEngine.Application.persistentDataPath, "server.log") + "\"",
                     UseShellExecute = false,

@@ -147,7 +147,12 @@ namespace Terraform.Net
             if (_peer == null || _problem != null) return;
             if (NetMode.Hosted != null && NetMode.Hosted.HasExited)
             {
-                Fail(Id == 0 ? "your server could not start. See server.log in " + Application.persistentDataPath : "your server has stopped");
+                // The codes NativeHybridBootstrap and NetServer quit with.
+                int code = NetMode.Hosted.ExitCode;
+                string log = " See server.log in " + Application.persistentDataPath;
+                Fail(code == 2 && Id == 0 ? "this world could not be opened. It may be damaged, or already open. Nothing in it was changed." + log
+                     : code == 5 ? "your server stopped because the world could not be saved. Is the disk full?" + log
+                     : Id == 0 ? "your server could not start." + log : "your server has stopped");
                 return;
             }
             if (_redialAt >= 0f && Time.realtimeSinceStartup >= _redialAt) Dial();
@@ -206,6 +211,7 @@ namespace Terraform.Net
             w.Text(Scene.MapName);
             w.Count(Scene.MapFingerprint);
             w.Text(NetMode.PlayerName);
+            w.Text(NetMode.Secret);
             _peer.Send(w);
         }
 
@@ -234,6 +240,8 @@ namespace Terraform.Net
                     Vector3 at = r.Vector();
                     Scene.Rig.Player.Body.Teleport(at);
                     Scene.Rig.Player.LookAt(Scene.Rig.Head.position + Quaternion.Euler(0f, r.Float(), 0f) * Vector3.forward);
+                    for (int m = 0; m < _pack.Length; m++) _pack[m] = r.Signed();
+                    Scene.Tool.Pack.Set(_pack);
                     break;
 
                 case NetMessage.Ground:

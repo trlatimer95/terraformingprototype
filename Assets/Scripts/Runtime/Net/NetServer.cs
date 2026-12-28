@@ -3,6 +3,7 @@ using Unity.Networking.Transport;
 using UnityEngine;
 using Terraform.Core;
 using Terraform.Play;
+using Terraform.Save;
 using Terraform.Simulation;
 using Terraform.Span;
 
@@ -36,6 +37,10 @@ namespace Terraform.Net
             public byte[] Question;            // asked for the password, and not yet answered
             public float DropAt;               // when to hang up on someone who has not been let in
             public string From;
+            public ulong Key;                  // what their things are saved under; 0 when they are not
+            public bool PackChanged;
+            public Vector3 SavedAt;
+            public float HeardAt;
         }
 
         const int Tick = 30;
@@ -50,8 +55,15 @@ namespace Terraform.Net
         /// server's clock, so claiming longer frames than have passed gets nobody anywhere faster.
         /// </summary>
         const float MostSaved = 1f;
+        int _checks;
 
         const float CheckEvery = 5f;
+
+        /// <summary>Where people stand is saved this often. What they dig and carry is saved before they are told of it.</summary>
+        const float PlacesEvery = 5f;
+        float _nextPlaces;
+        string _trouble;
+        WorldSave Save { get { return Scene.Save; } }
 
         /// <summary>Seconds a stranger has to be let in, and that a refusal has to reach them.</summary>
         const float Patience = 15f, Farewell = 2f;
@@ -92,7 +104,17 @@ namespace Terraform.Net
 
             _server = new DigServer(Scene.World, new DigServer.Limits { EyeHeight = Scene.EyeHeight, Reach = Scene.Reach, ActionsPerSecond = 8f, Burst = 8f });
             _ground = new ServerGround(_server, Scene.TerrainView, Scene.DugGround);
+            long before = NetMode.Testing ? System.GC.GetTotalMemory(true) : 0;
+            var gathering = System.Diagnostics.Stopwatch.StartNew();
             _sender = new GroundSender(Scene.World);
+            gathering.Stop();
+            if (NetMode.Testing && Save != null && Save.Restored)
+            {
+                GroundDigest d = _sender.Digest();
+                Debug.LogFormat("[SERVER] ground put back: heights {0:x16}, underground {1:x16}, walls {2:x16}, gathered in {3:0.0} s", d.Heights, d.Columns, d.Looks, gathering.Elapsed.TotalSeconds);
+                Debug.LogFormat("[SERVER] memory in use {0} MB, of it {1} MB to know what players were told; set aside {2} MB", System.GC.GetTotalMemory(true) >> 20,
+                                System.GC.GetTotalMemory(true) - before >> 20, UnityEngine.Profiling.Profiler.GetMonoHeapSizeLong() >> 20);
+            }
 
             if (NetMode.Public && string.IsNullOrEmpty(NetMode.Password))
             {
@@ -120,6 +142,9 @@ namespace Terraform.Net
             Debug.LogFormat("[SERVER] ready on port {0}, for {1}; map {2} ({3:x16})", NetMode.Port,
                             NetMode.Public ? "anyone who can reach this computer" : "this computer only", Scene.MapName, Scene.MapFingerprint);
         }
+
+        /// <summary>Before anything is taken apart. The scene closes the save afterwards.</summary>
+        void OnApplicationQuit() { if (enabled) foreach (Player p in _players) NotePlayer(p); }
 
         void OnDestroy()
         {
@@ -167,6 +192,8 @@ namespace Terraform.Net
             }
 
             _meter.Mark(NetMeter.Part.Players);
+            if (!Keep()) return;
+            _meter.Mark(NetMeter.Part.Save);
 
             byte[] changes = _sender.Changes(_server);
             _meter.Mark(NetMeter.Part.Gather);
@@ -197,7 +224,13 @@ namespace Terraform.Net
                 _nextCheck = now + CheckEvery;
                 var w = new NetWriter();
                 w.Byte((byte)NetMessage.Digest);
-                _sender.Digest().Write(w);
+                GroundDigest told = _sender.Told();
+                if (NetMode.Testing && _checks++ % 10 == 0 && _sender.Columns < 200000)      // reads everything dug
+                {
+                    GroundDigest real = _sender.Digest();
+                    if (!real.Equals(told)) Debug.LogError("[SERVER] players were not told about a change to " + real.Difference(told));
+                }
+                told.Write(w);
                 foreach (Player p in _players) if (p.Joined) p.Peer.Send(w);
             }
 
@@ -228,6 +261,38 @@ namespace Terraform.Net
             }
         }
 
+        /// <summary>
+        /// On disk before anyone hears of it. If it cannot be, the server stops there and then: going on would
+        /// be telling people about things that the next start will not remember.
+        /// </summary>
+        bool Keep()
+        {
+            if (Save == null) return true;
+            bool places = Time.realtimeSinceStartup >= _nextPlaces;
+            if (places) _nextPlaces = Time.realtimeSinceStartup + PlacesEvery;
+            foreach (Player p in _players)
+                if (p.PackChanged || places && p.Body != null && (p.Body.Feet - p.SavedAt).sqrMagnitude > 0.25f) NotePlayer(p);
+
+            try { Save.Commit(); }
+            catch (System.Exception e) when (e is System.IO.IOException || e is System.UnauthorizedAccessException)
+            {
+                Debug.LogErrorFormat("[SERVER] the world cannot be saved, so this stops here with nothing lost: {0}", e.Message);
+                enabled = false;
+                Application.Quit(5);
+                return false;
+            }
+            if (Save.Trouble != _trouble && (_trouble = Save.Trouble) != null) Debug.LogWarning("[SERVER] " + _trouble);
+            return true;
+        }
+
+        void NotePlayer(Player p)
+        {
+            p.PackChanged = false;
+            if (Save == null || p.Key == 0 || p.Body == null) return;
+            p.SavedAt = p.Body.Feet;
+            Save.Note(p.Key, p.Name, _server.PackOf(p.Id), p.Body.Feet, p.Last.Yaw);
+        }
+
         void Listen(Player p)
         {
             Unity.Collections.DataStreamReader reader;
@@ -237,6 +302,7 @@ namespace Terraform.Net
             {
                 if (e == NetworkEvent.Type.Disconnect) { p.Leaving = "left"; return; }
                 if (e != NetworkEvent.Type.Data || p.Leaving != null) continue;
+                p.HeardAt = Time.realtimeSinceStartup;
                 try
                 {
                     _messages.Clear();
@@ -268,7 +334,7 @@ namespace Terraform.Net
                     _server.Place(p.Id, p.Body.Feet);
                     DigReply reply = _server.Handle(p.Id, ask, Time.realtimeSinceStartupAsDouble);
                     p.Replies.Add(reply);
-                    if (reply.Applied) { p.Swings++; _digs++; }
+                    if (reply.Applied) { p.Swings++; _digs++; p.PackChanged = true; }
                     break;
 
                 case NetMessage.NextVein: NextVein(p); break;
@@ -288,7 +354,9 @@ namespace Terraform.Net
             int version = r.Int();
             string map = r.Text();
             ulong fingerprint = r.Long();
-            p.Name = JoinCheck.CleanName(version == NetFormat.Version ? r.Text() : "", p.Id);
+            string name = version == NetFormat.Version ? r.Text() : "";
+            p.Name = JoinCheck.CleanName(name, p.Id);
+            if (version == NetFormat.Version) p.Key = WorldSave.PlayerKey(r.Text(), name);
 
             string no = version != NetFormat.Version ? "this server runs a different version of the game"
                       : map != Scene.MapName || fingerprint != Scene.MapFingerprint ? "this server uses a different map: " + Scene.MapName
@@ -358,22 +426,42 @@ namespace Terraform.Net
         {
             var w = new NetWriter();
 
+            foreach (Player o in _players)
+            {
+                if (o == p || o.Key != p.Key || o.Body == null || o.Leaving != null) continue;
+                if (Time.realtimeSinceStartup - o.HeardAt > 2f)
+                {
+                    // Their last connection, which has gone quiet but not yet been given up on.
+                    NotePlayer(o);
+                    o.Leaving = "came back on another connection";
+                    _driver.Disconnect(o.Peer.Connection);
+                }
+                else p.Key = 0;
+            }
+            SavedPlayer kept = Save != null && p.Key != 0 ? Save.PlayerOf(p.Key) : null;
+
             // In a row, so two people arriving do not stand inside each other.
             Vector3 aside = Quaternion.Euler(0f, Scene.JoinYaw, 0f) * Vector3.right * ((p.Id - 1) % 5 * 1.5f);
-            Vector3 at = Stand(Scene.JoinAt + aside);
+            Vector3 at = kept != null ? Scene.StandAgain(kept.Feet) : Stand(Scene.JoinAt + aside);
+            float yaw = kept != null ? kept.Yaw : Scene.JoinYaw;
 
             var go = new GameObject("Player " + p.Id);
             go.layer = LayerMask.NameToLayer("Ignore Raycast");
             go.transform.position = at;
             p.Body = new PlayerBody(PlayerBody.AddCapsule(go));
             _server.Join(p.Id, at, Time.realtimeSinceStartupAsDouble);
+            if (kept != null) _server.PackOf(p.Id).Set(kept.Units);
+            p.Last.Heading = MoveCommand.From(0f, yaw, 0f, 0f, 0f, false, false).Heading;
+            p.SavedAt = at;
 
             w.Byte((byte)NetMessage.Welcome);
             w.Count(p.Id);
             w.Vector(at);
-            w.Float(Scene.JoinYaw);
+            w.Float(yaw);
+            for (int m = 0; m < SpanMaterials.Solids; m++) w.Signed(_server.PackOf(p.Id)[m]);
             p.Peer.Send(w);
             p.Joining = true;
+            if (p.Key == 0) Tell(p, "You are already playing here from this computer under this name, so what this one carries is not saved.");
 
             var all = new List<Player>();
             foreach (Player o in _players) if (o.Body != null && o.Leaving == null) all.Add(o);
@@ -398,7 +486,7 @@ namespace Terraform.Net
             foreach (byte[] m in _sender.Everything()) { p.Peer.Send(m); bytes += m.Length; }
             var w = new NetWriter();
             w.Byte((byte)NetMessage.Joined);
-            _sender.Digest().Write(w);
+            _sender.Told().Write(w);
             p.Peer.Send(w);
             p.Joining = false;
             p.Joined = true;
@@ -427,12 +515,14 @@ namespace Terraform.Net
             return brick != null ? brick : Scene.TerrainView.ColliderAt(at.x, at.z);
         }
 
-        Vector3 Stand(Vector3 at)
+        Vector3 Stand(Vector3 at) { return Scene.Stand(at); }
+
+        static void Tell(Player p, string what)
         {
-            at.y = Scene.World.GroundMetresAt(at.x, at.z);
-            while (at.y > Scene.World.Settings.FloorMetres + 0.1f && !Scene.World.SolidAt(at + Vector3.down * 0.1f)) at.y -= 0.1f;
-            at.y += 0.3f;
-            return at;
+            var w = new NetWriter();
+            w.Byte((byte)NetMessage.Note);
+            w.Text(what);
+            p.Peer.Send(w);
         }
 
         /// <summary>A help for trying things out, as O is when playing alone. A real server would not offer it.</summary>
@@ -486,6 +576,7 @@ namespace Terraform.Net
                             p.Body != null ? p.Body.Feet.ToString("0.000") : "nowhere");
             if (p.Body != null)
             {
+                NotePlayer(p);
                 _server.Leave(p.Id);
                 Destroy(p.Body.Capsule.gameObject);
             }

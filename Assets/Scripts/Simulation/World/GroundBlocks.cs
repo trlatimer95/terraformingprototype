@@ -28,7 +28,7 @@ namespace Terraform.Simulation
         public const int UnitsPerHeightUnit = UnitsPerBlock * 50 / BlockMm;
 
         readonly HybridWorld _hybrid;
-        readonly Dictionary<long, BlockMix> _changed = new Dictionary<long, BlockMix>();
+        readonly ShardedMap<BlockMix> _changed = new ShardedMap<BlockMix>();
         readonly float[] _grades = new float[OreField.OreCount];
 
         // Natural ore at a block, for drawing. Only a cache: cleared whenever it grows large.
@@ -39,6 +39,18 @@ namespace Terraform.Simulation
         /// <summary>Blocks remembered because they were worked. Everything a save would hold.</summary>
         public int ChangedBlocks { get { return _changed.Count; } }
         public IEnumerable<KeyValuePair<long, BlockMix>> Changed { get { return _changed; } }
+
+        /// <summary>Blocks written since a save last looked, or null when nothing is saving this ground.</summary>
+        public HashSet<long> Touched;
+
+        /// <summary>Remember what a block holds. A save uses this too, to put a world back.</summary>
+        public void Put(long key, BlockMix mix)
+        {
+            if (Touched != null) Touched.Add(key);
+            _changed[key] = mix;
+        }
+
+        public bool TryChanged(long key, out BlockMix mix) { return _changed.TryGetValue(key, out mix); }
 
         // ---- addressing -------------------------------------------------------------------
 
@@ -99,7 +111,7 @@ namespace Terraform.Simulation
                         continue;
                     }
 
-                    List<MaterialSpan> column = _hybrid.Spans.Column(colX, colZ);
+                    SpanColumn column = _hybrid.Spans.Column(colX, colZ);
                     for (int s = 0; s < column.Count; s++)
                     {
                         int mm = Overlap(column[s].BottomMm, column[s].TopMm, lo, hi);
@@ -190,6 +202,14 @@ namespace Terraform.Simulation
             float depth = SpanGrid.ToMetres(_hybrid.RockHeadMm(cx, cz) - (level * BlockMm + BlockMm / 2));
             return _hybrid.Ore.GradesAt(g.Origin.x + (cx + 0.5f) * g.CellSize, depth,
                                         g.Origin.z + (cz + 0.5f) * g.CellSize, _grades);
+        }
+
+        /// <summary>Whether any vein comes near this cell, at any depth. Where none does, untouched rock is plain.</summary>
+        public bool VeinNear(int cx, int cz)
+        {
+            if (!_hybrid.UseOreField || _hybrid.Ore == null) return false;
+            IGroundSurface g = _hybrid.Ground;
+            return _hybrid.Ore.AnyNear(g.Origin.x + (cx + 0.5f) * g.CellSize, g.Origin.z + (cz + 0.5f) * g.CellSize);
         }
 
         /// <summary>
@@ -286,7 +306,7 @@ namespace Terraform.Simulation
                 BlockMix mix = b.Mix;
                 int keep = UnitsFor(solid);
                 for (int have = mix.Total; have > keep; have--) Draw(b.Key, ref mix, ref taken, have);
-                _changed[b.Key] = mix;
+                Put(b.Key, mix);
             }
             _before.Clear();
             return taken;
@@ -355,7 +375,7 @@ namespace Terraform.Simulation
                 Before b = _before[i];
                 if (!moved[i] && mixes[i].Bits == b.Mix.Bits) continue;
 
-                _changed[b.Key] = mixes[i];
+                Put(b.Key, mixes[i]);
                 receipt.Keys.Add(b.Key);
                 receipt.Was.Add(b.Mix);
                 receipt.Became.Add(mixes[i]);
@@ -389,7 +409,7 @@ namespace Terraform.Simulation
             if (!untouched)
                 return done.Taken ? SettleShovel(0, done.Moved) : SettleShovel(done.Moved.Total, new BlockMix());
 
-            for (int i = 0; i < done.Keys.Count; i++) _changed[done.Keys[i]] = done.Was[i];
+            for (int i = 0; i < done.Keys.Count; i++) Put(done.Keys[i], done.Was[i]);
             _before.Clear();
             return new Receipt { Moved = done.Moved, Taken = !done.Taken };
         }

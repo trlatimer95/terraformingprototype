@@ -10,6 +10,10 @@ You need Windows. Unzip the whole folder first; do not run the game from inside 
 Controls: WASD walk, Shift run, Space jump, left click dig, Esc menu. The rest are along the bottom.
 O jumps you to an ore vein, which is there for testing.
 
+Coming back another day
+- The world is saved on your friend's computer. What you carry and where you stood are kept for you there.
+- Use the same name and the same computer each time. A new name or another computer starts with an empty pack.
+
 If it cannot connect
 - "no server answered": check the address, and that your friend's game is open. If both are right, their
   router or firewall is not letting you in.
