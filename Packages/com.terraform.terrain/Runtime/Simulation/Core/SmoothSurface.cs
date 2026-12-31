@@ -12,6 +12,9 @@ namespace Terraform.Core
     /// measurement. And plots sharing a height draw exactly flat wherever all nine agree, so a
     /// levelled pad is level and not merely close.
     ///
+    /// A flattened plot is the exception: it is level right to its edges, and its neighbours keep their own
+    /// heights and bend to meet it. See <see cref="WithFlats"/>.
+    ///
     /// The blend is sampled <c>detail</c> times per cell and is straight between samples, because
     /// that is what a terrain heightmap draws. Everything that asks for a height -- the terrain, the
     /// span caps beside a pit, aiming -- goes through the same samples, so they meet exactly.
@@ -48,6 +51,50 @@ namespace Terraform.Core
             return g.GetRaw(Mathf.Clamp(vx, 0, g.CellsX), Mathf.Clamp(vz, 0, g.CellsZ));
         }
 
+        /// <summary>
+        /// How much a flattened plot decides the height this far from its middle, in cells: all of it to its
+        /// edge, then less, and nothing by the middle of the next plot.
+        /// </summary>
+        static float Hold(float d)
+        {
+            if (d <= 0.5f) return 1f;
+            if (d >= 1f) return 0f;
+            float t = 2f - 2f * d;
+            return t * t * (3f - 2f * t);
+        }
+
+        /// <summary>
+        /// The blended height of a sample, given any flattened plots beside it. Inside one it is that plot's
+        /// height exactly. Where two at different heights share an edge, the edge is half way between.
+        /// </summary>
+        static float WithFlats(HeightGrid g, int sx, int sz, int detail, float raw)
+        {
+            int px = FloorDiv(sx, detail), pz = FloorDiv(sz, detail);
+            float fx = (sx - px * detail) / (float)detail, fz = (sz - pz * detail) / (float)detail;
+            float rest = 1f, sum = 0f, weight = 0f, held = 0f;
+            int holding = 0;
+
+            for (int j = 0; j <= 1; j++)
+            {
+                for (int i = 0; i <= 1; i++)
+                {
+                    if (!g.IsFlat(px + i, pz + j)) continue;
+                    float w = Hold(i == 0 ? fx : 1f - fx) * Hold(j == 0 ? fz : 1f - fz);
+                    if (w <= 0f) continue;
+                    float height = g.GetRaw(px + i, pz + j);
+                    if (w >= 1f) { held += height; holding++; continue; }
+                    // Weighted so that the nearer one is approaches its own edge, the less any other counts.
+                    float share = w / (1f - w);
+                    sum += share * height;
+                    weight += share;
+                    rest *= 1f - w;
+                }
+            }
+
+            if (holding > 0) return held / holding;
+            return weight > 0f ? raw * rest + sum / weight * (1f - rest) : raw;
+        }
+
         /// <summary>Height of one sample, in metres.</summary>
         public static float SampleMetres(HeightGrid g, int sx, int sz, int detail)
         {
@@ -60,6 +107,7 @@ namespace Terraform.Core
                       + b1 * (a0 * Raw(g, x, z + 1) + a1 * Raw(g, x + 1, z + 1) + a2 * Raw(g, x + 2, z + 1))
                       + b2 * (a0 * Raw(g, x, z + 2) + a1 * Raw(g, x + 1, z + 2) + a2 * Raw(g, x + 2, z + 2));
 
+            if (g.FlatPlots > 0) raw = WithFlats(g, sx, sz, detail, raw);
             return raw * HeightGrid.MetresPerUnit;
         }
 
@@ -75,6 +123,8 @@ namespace Terraform.Core
 
             int previous = int.MinValue;
             float c0 = 0f, c1 = 0f, c2 = 0f;
+            bool anyFlat = g.FlatPlots > 0, flat = false;
+            int beside = int.MinValue, pz = FloorDiv(sz, detail);
 
             for (int i = 0; i < count; i++)
             {
@@ -90,7 +140,18 @@ namespace Terraform.Core
                     previous = x;
                 }
 
-                row[i] = (a0 * c0 + a1 * c1 + a2 * c2) * HeightGrid.MetresPerUnit;
+                float raw = a0 * c0 + a1 * c1 + a2 * c2;
+                if (anyFlat)
+                {
+                    int px = FloorDiv(sx0 + i, detail);
+                    if (px != beside)
+                    {
+                        beside = px;
+                        flat = g.IsFlat(px, pz) || g.IsFlat(px + 1, pz) || g.IsFlat(px, pz + 1) || g.IsFlat(px + 1, pz + 1);
+                    }
+                    if (flat) raw = WithFlats(g, sx0 + i, sz, detail, raw);
+                }
+                row[i] = raw * HeightGrid.MetresPerUnit;
             }
         }
 

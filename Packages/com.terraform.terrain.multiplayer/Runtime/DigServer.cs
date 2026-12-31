@@ -118,6 +118,7 @@ namespace Terraform.Simulation
                 case DigAction.Dig: return UseShovel(p, ask, -1);
                 case DigAction.Drop: return UseShovel(p, ask, +1);
                 case DigAction.Level: return Level(p, ask);
+                case DigAction.Flatten: return Flatten(p, ask);
                 case DigAction.Mine: return Swing(p, ask);
                 default: return Answer(ask, DigOutcome.Invalid, "no such action");
             }
@@ -140,6 +141,13 @@ namespace Terraform.Simulation
             int vx, vz;
             SurfaceEdit edit = World.LevelOne(ask.Site, Eye(p), Rules.Reach, ask.Vx, ask.Vz, out vx, out vz, p.Pack);
             return Surface(ask, edit, vx, vz);
+        }
+
+        DigReply Flatten(Player p, DigRequest ask)
+        {
+            DigReply no;
+            if (!MayWork(p, ask, out no)) return no;
+            return Surface(ask, World.FlattenPlot(ask.Vx, ask.Vz, ask.Site.TargetRaw, p.Pack), ask.Vx, ask.Vz);
         }
 
         DigReply Swing(Player p, DigRequest ask)
@@ -172,7 +180,7 @@ namespace Terraform.Simulation
 
             SurfaceChanges.Add(new RectInt(edit.VertexMinX, edit.VertexMinZ, edit.VertexMaxX - edit.VertexMinX, edit.VertexMaxZ - edit.VertexMinZ));
 
-            DigReply reply = Answer(ask, DigOutcome.Applied, null);
+            DigReply reply = Answer(ask, DigOutcome.Applied, edit.Note);
             reply.Material = edit.Material;
             reply.Vx = vx;
             reply.Vz = vz;

@@ -59,8 +59,8 @@ namespace Terraform.Tests
                     Server.Place(1, feet);
                     int vx = Mathf.RoundToInt(feet.x + Range(-3f, 3f)), vz = Mathf.RoundToInt(feet.z + Range(-3f, 3f));
                     var ask = new DigRequest { Number = ++_number, Vx = vx, Vz = vz, Bite = _random.Next(3) == 0 ? 0.5f : 1f, Selective = _random.Next(6) == 0 };
-                    int kind = _random.Next(6);
-                    ask.Action = kind == 0 ? DigAction.Dig : kind == 1 ? DigAction.Drop : kind == 2 ? DigAction.Level : DigAction.Mine;
+                    int kind = _random.Next(7);
+                    ask.Action = kind == 0 ? DigAction.Dig : kind == 1 ? DigAction.Drop : kind == 2 ? DigAction.Level : kind == 6 ? DigAction.Flatten : DigAction.Mine;
                     ask.Site = new LevelSite { X0 = vx - 2, Z0 = vz - 2, Size = 5, TargetRaw = Real.Grid.GetRaw(vx, vz) };
                     if (ask.Action == DigAction.Mine)
                     {
@@ -162,7 +162,7 @@ namespace Terraform.Tests
         }
 
         [Test]
-        public void ACopyStaysTheSameThroughRandomWork([Values(1, 2, 3)] int seed)
+        public void ACopyStaysTheSameThroughRandomWork([Values(1, 2, 4)] int seed)
         {
             var pair = new Pair(seed);
             var places = new List<Vector3> { new Vector3(40, 0, 40), new Vector3(46, 0, 42) };
@@ -309,6 +309,13 @@ namespace Terraform.Tests
             r.Byte();
             Assert.AreEqual(ask, NetFormat.ReadDig(r));
 
+            ask = new DigRequest { Number = 8, Action = DigAction.Flatten, Vx = 12, Vz = 3000, Site = new LevelSite { TargetRaw = 4321 } };
+            w = new ByteWriter();
+            NetFormat.WriteDig(w, ask);
+            r = new ByteReader(w.ToArray());
+            r.Byte();
+            Assert.AreEqual(ask, NetFormat.ReadDig(r));
+
             ask = new DigRequest { Number = 7, Action = DigAction.Mine, Aim = new Vector3(1.5f, -2f, 3f), Direction = Vector3.down, Bite = 0.5f, Selective = true };
             w = new ByteWriter();
             NetFormat.WriteDig(w, ask);
@@ -443,10 +450,10 @@ namespace Terraform.Tests
 
         static DigRequest Shovelling(System.Random random, TerrainWorld world, uint number)
         {
-            int vx = 60 + random.Next(-3, 4), vz = 60 + random.Next(-3, 4), kind = random.Next(5);
+            int vx = 60 + random.Next(-3, 4), vz = 60 + random.Next(-3, 4), kind = random.Next(6);
             return new DigRequest
             {
-                Number = number, Vx = vx, Vz = vz, Action = kind == 0 ? DigAction.Drop : kind < 3 ? DigAction.Dig : DigAction.Level,
+                Number = number, Vx = vx, Vz = vz, Action = kind == 0 ? DigAction.Drop : kind < 3 ? DigAction.Dig : kind == 5 ? DigAction.Flatten : DigAction.Level,
                 Site = new LevelSite { X0 = 58, Z0 = 58, Size = 5, TargetRaw = world.Grid.GetRaw(60, 60) },
             };
         }

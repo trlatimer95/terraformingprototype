@@ -336,10 +336,10 @@ namespace Terraform.Save
             foreach (KeyValuePair<int, Plot> p in plots)
             {
                 int vx = p.Key % g.VertsX, vz = p.Key / g.VertsX;
-                ushort map = g.GetRaw(vx, vz);
-                if (map != p.Value.Map && map != p.Value.Now) moved[p.Key] = map - p.Value.Now;
+                ushort map = g.GetStored(vx, vz);
+                if (map != p.Value.Map && map != p.Value.Now) moved[p.Key] = (map & HeightGrid.MaxRaw) - (p.Value.Now & HeightGrid.MaxRaw);
                 if (map == p.Value.Now) continue;
-                g.SetRaw(vx, vz, p.Value.Now);
+                g.SetStored(vx, vz, p.Value.Now);
                 RestoredPlots.Add(p.Key);
             }
             if (moved.Count > 0) GatherClashes(moved);
@@ -463,7 +463,7 @@ namespace Terraform.Save
             int vx = i % _world.Grid.VertsX, vz = i / _world.Grid.VertsX;
             _body.Clear();
             _body.UShort(_world.Grid.OriginalRaw(vx, vz));
-            _body.UShort(_world.Grid.GetRaw(vx, vz));
+            _body.UShort(_world.Grid.GetStored(vx, vz));
             return _body;
         }
 

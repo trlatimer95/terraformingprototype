@@ -221,6 +221,9 @@ namespace Terraform.Play
             return now - b.LastMoved > seconds;
         }
 
+        /// <summary>-loadFlatten has the shovellers press flatten too. Off by default, so runs compare with older ones.</summary>
+        readonly bool _flatten = CommandLine.Has("-loadFlatten");
+
         protected void Shovel(Bot b, float now)
         {
             var ask = new DigRequest();
@@ -228,7 +231,7 @@ namespace Terraform.Play
             if (!_scene.Grid.WorldToNearestVertex(feet + new Vector3(Range(-3f, 3f), 0f, Range(-3f, 3f)), out ask.Vx, out ask.Vz)) return;
 
             double kind = _random.NextDouble();
-            ask.Action = kind < 0.35 ? DigAction.Dig : kind < 0.7 ? DigAction.Drop : DigAction.Level;
+            ask.Action = kind < 0.35 ? DigAction.Dig : kind < 0.7 ? DigAction.Drop : kind < 0.85 || !_flatten ? DigAction.Level : DigAction.Flatten;
             ask.Site = new LevelSite { X0 = ask.Vx - 2, Z0 = ask.Vz - 2, Size = 5, TargetRaw = b.Level };
             if (Ask(b, ask, now).Applied) _shovels++;
         }

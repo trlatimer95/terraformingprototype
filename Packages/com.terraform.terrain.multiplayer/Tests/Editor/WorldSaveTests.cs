@@ -73,8 +73,8 @@ namespace Terraform.Tests
                     Server.Place(1, feet);
                     int vx = Mathf.RoundToInt(feet.x + Range(-3f, 3f)), vz = Mathf.RoundToInt(feet.z + Range(-3f, 3f));
                     var ask = new DigRequest { Number = ++_number, Vx = vx, Vz = vz, Bite = _random.Next(3) == 0 ? 0.5f : 1f };
-                    int kind = _random.Next(5);
-                    ask.Action = kind == 0 ? DigAction.Dig : kind == 1 ? DigAction.Drop : kind == 2 ? DigAction.Level : DigAction.Mine;
+                    int kind = _random.Next(6);
+                    ask.Action = kind == 0 ? DigAction.Dig : kind == 1 ? DigAction.Drop : kind == 2 ? DigAction.Level : kind == 5 ? DigAction.Flatten : DigAction.Mine;
                     ask.Site = new LevelSite { X0 = vx - 2, Z0 = vz - 2, Size = 5, TargetRaw = World.Grid.GetRaw(vx, vz) };
                     if (ask.Action == DigAction.Mine)
                     {

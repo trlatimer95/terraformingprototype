@@ -69,7 +69,7 @@ namespace Terraform.Net
             int x0 = level ? ask.Site.X0 : ask.Vx, z0 = level ? ask.Site.Z0 : ask.Vz, size = level ? ask.Site.Size : 1;
             for (int z = z0; z < z0 + size; z++)
                 for (int x = x0; x < x0 + size; x++)
-                    if (grid.InBounds(x, z)) _before[z * grid.VertsX + x] = grid.GetRaw(x, z);
+                    if (grid.InBounds(x, z)) _before[z * grid.VertsX + x] = grid.GetStored(x, z);
         }
 
         /// <summary>Back to exactly what the server last said. Safe to call twice.</summary>
@@ -82,8 +82,8 @@ namespace Terraform.Net
             foreach (KeyValuePair<int, ushort> v in _true)
             {
                 int x = v.Key % grid.VertsX, z = v.Key / grid.VertsX;
-                _shown[v.Key] = grid.GetRaw(x, z);
-                grid.SetRaw(x, z, v.Value);
+                _shown[v.Key] = grid.GetStored(x, z);
+                grid.SetStored(x, z, v.Value);
             }
             _true.Clear();
         }
@@ -114,7 +114,7 @@ namespace Terraform.Net
             }
             HeightGrid grid = _world.Grid;
             foreach (KeyValuePair<int, ushort> v in _shown)
-                if (grid.GetRaw(v.Key % grid.VertsX, v.Key / grid.VertsX) != v.Value) changed.Add(Around(v.Key));
+                if (grid.GetStored(v.Key % grid.VertsX, v.Key / grid.VertsX) != v.Value) changed.Add(Around(v.Key));
         }
 
         RectInt Around(int plot)

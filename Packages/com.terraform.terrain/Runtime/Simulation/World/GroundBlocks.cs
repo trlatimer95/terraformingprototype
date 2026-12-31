@@ -320,7 +320,7 @@ namespace Terraform.Simulation
         /// units come one at a time from whichever block holds most for the ground it has left, and
         /// go to whichever holds least. No block drifts far from its share and the total never drifts.
         /// </summary>
-        public Receipt SettleShovel(int takeUnits, BlockMix give)
+        public Receipt SettleShovel(int takeUnits, BlockMix give, bool even = false)
         {
             var receipt = new Receipt { Taken = takeUnits > 0 };
             int n = _before.Count;
@@ -366,6 +366,27 @@ namespace Terraform.Simulation
                     totals[best]++;
                     surplus[best] += FullMm;
                 }
+            }
+
+            // Beside a flattened plot the ground changes shape by more than was dug or dropped. What a slope
+            // lost on one side fills the other, so a block is not left full of air, or solid and empty.
+            for (int guard = 0; even && guard < 4096; guard++)
+            {
+                int from = -1, to = -1;
+                for (int i = 0; i < n; i++)
+                {
+                    if (totals[i] > 0 && (from < 0 || surplus[i] > surplus[from])) from = i;
+                    if (to < 0 || surplus[i] < surplus[to]) to = i;
+                }
+                if (from < 0 || surplus[from] - surplus[to] <= FullMm) break;
+
+                var unit = new BlockMix();
+                Draw(_before[from].Key, ref mixes[from], ref unit, totals[from]);
+                totals[from]--;
+                surplus[from] -= FullMm;
+                for (int m = 0; m < SpanMaterials.Solids; m++) mixes[to].Add(m, unit[m]);
+                totals[to]++;
+                surplus[to] += FullMm;
             }
 
             // Every block whose ground moved is remembered, not only those that gave a unit: worked

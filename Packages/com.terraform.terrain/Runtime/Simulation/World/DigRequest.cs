@@ -3,7 +3,7 @@ using Terraform.Core;
 
 namespace Terraform.Simulation
 {
-    public enum DigAction : byte { Dig, Drop, Level, Mine }
+    public enum DigAction : byte { Dig, Drop, Level, Mine, Flatten }
 
     public enum DigOutcome : byte
     {
@@ -31,7 +31,7 @@ namespace Terraform.Simulation
         /// <summary>The plot aimed at, for a shovel.</summary>
         public int Vx, Vz;
 
-        /// <summary>The site being levelled, for Level.</summary>
+        /// <summary>The site being levelled, for Level. Flatten uses only its height.</summary>
         public LevelSite Site;
 
         /// <summary>The first solid ground under the crosshair and the way the player is looking, for a pick.</summary>

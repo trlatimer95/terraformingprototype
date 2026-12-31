@@ -55,6 +55,9 @@ namespace Terraform.Simulation
 
         public bool Applied;
         public string Refusal;
+
+        /// <summary>What was done, when the amounts alone do not say it.</summary>
+        public string Note;
         public float Volume;
 
         /// <summary>
@@ -456,6 +459,7 @@ namespace Terraform.Simulation
                     case DigAction.Dig: return Shovel(vx, vz, -1).Applied;
                     case DigAction.Drop: return Shovel(vx, vz, +1).Applied;
                     case DigAction.Level: return LevelOne(ask.Site, from, reach, ask.Vx, ask.Vz, out vx, out vz).Applied;
+                    case DigAction.Flatten: return FlattenPlot(vx, vz, ask.Site.TargetRaw).Applied;
                     default: return false;
                 }
             }
@@ -485,22 +489,132 @@ namespace Terraform.Simulation
                 if (may) command.Apply(Grid);
                 return new SurfaceEdit { Applied = may };
             }
-            WatchPlots(vx - 2, vz - 2, vx + 1, vz + 1);
+            SurfaceEdit edit = MoveGround(command, deltaUnits, pack);
+            if (edit.Applied) Tell(action, AreaOf(edit.VertexMinX, edit.VertexMinZ, edit.VertexMaxX, edit.VertexMaxZ), edit.Material);
+            return edit;
+        }
+
+        /// <summary>Make an edit that moves one plot by <paramref name="deltaUnits"/>, or only reshapes it, and its material with it.</summary>
+        SurfaceEdit MoveGround(VertexRectCommand command, int deltaUnits, IMaterialStore pack, bool roofChecked = false)
+        {
+            int rx0 = command.Vx0 - 2, rz0 = command.Vz0 - 2, rx1 = command.Vx0 + command.W, rz1 = command.Vz0 + command.H;
+            bool even = FlatNear(command.Vx0, command.Vz0) || roofChecked;
+            command.Reach = Mathf.Max(command.Reach, Mathf.Abs(deltaUnits));
+            WatchPlots(rx0, rz0, rx1, rz1, command.Reach);
 
             int units = Mathf.Abs(deltaUnits) * GroundBlocks.UnitsPerHeightUnit;
-            BlockMix fill = deltaUnits < 0 ? new BlockMix() : (pack ?? new MaterialPack()).ChooseFill(units);
+            BlockMix fill = deltaUnits <= 0 ? new BlockMix() : (pack ?? new MaterialPack()).ChooseFill(units);
 
             Hybrid.FillMaterial = fill.Bulk;
-            SurfaceEdit edit = Apply(command, vx - 2, vz - 2, vx + 1, vz + 1);
+            SurfaceEdit edit = Apply(command, rx0, rz0, rx1, rz1, roofChecked);
             Hybrid.FillMaterial = SpanMaterials.Topsoil;
             if (!edit.Applied) return edit;
 
-            GroundBlocks.Receipt receipt = Hybrid.Blocks.SettleShovel(deltaUnits < 0 ? units : 0, fill);
+            GroundBlocks.Receipt receipt = Hybrid.Blocks.SettleShovel(deltaUnits < 0 ? units : 0, fill, even);
             command.Receipt = receipt;
             edit.Material = receipt.Moved;
             Carry(pack, receipt);
+            return edit;
+        }
+
+        // ---- flattening one cell -----------------------------------------------------------
+
+        /// <summary>
+        /// Most a flatten may raise the ground. Anyone standing there is lifted with it, but only over
+        /// PlayerBody.MaxStandUpStep, 1.5 m; more would bury them.
+        /// </summary>
+        const float FlattenRise = 1.4f;
+
+        /// <summary>
+        /// The height F flattens to with no level locked: that of a flat cell beside this one, the closest if
+        /// there are several, so a pad grows level; otherwise the cell's own.
+        /// </summary>
+        public ushort FlattenLevel(int vx, int vz)
+        {
+            ushort own = Grid.GetRaw(vx, vz), best = own;
+            if (Grid.IsFlat(vx, vz)) return own;
+            int closest = int.MaxValue;
+            for (int side = 0; side < 4; side++)
+            {
+                int x = vx + (side == 0 ? -1 : side == 1 ? 1 : 0), z = vz + (side == 2 ? -1 : side == 3 ? 1 : 0);
+                if (!Grid.IsFlat(x, z)) continue;
+                int off = Mathf.Abs(Grid.GetRaw(x, z) - own);
+                if (off >= closest) continue;
+                closest = off;
+                best = Grid.GetRaw(x, z);
+            }
+            return best;
+        }
+
+        /// <summary>
+        /// Make the cell drawn round one plot perfectly flat, to its edges and corners. No other plot changes
+        /// height: the cells around it bend, in the half nearest it, to meet those edges. It stays flat
+        /// whatever is done beside it, until it is itself dug or dropped on.
+        ///
+        /// Costs what the plot itself moves, which is nothing at its own height: what the high side loses
+        /// fills the low side.
+        /// </summary>
+        public SurfaceEdit FlattenPlot(int vx, int vz, ushort targetRaw, IMaterialStore pack = null)
+        {
+            if (!Grid.InBounds(vx, vz)) return new SurfaceEdit { Refusal = "too close to the edge of the world" };
+            if (_guessing && DugNear(vx, vz)) return new SurfaceEdit { Refusal = Unsure };
+
+            int delta = targetRaw - Grid.GetRaw(vx, vz), units = Mathf.Abs(delta);
+            if (delta == 0 && Grid.IsFlat(vx, vz)) return new SurfaceEdit { Refusal = "this cell is already flat" };
+
+            string no = WhyNotPlot(vx, vz, delta);
+            // A mix counts each material in a byte.
+            if (no == null && units * GroundBlocks.UnitsPerHeightUnit > byte.MaxValue) no = "too far to move in one go - shovel it closer first";
+            if (no == null && delta != 0 && !new VertexAdjustCommand(vx, vz, 1, 1, vx, vz, delta, MaxStepUnits, 0f).Validate(Grid))
+                no = "too steep to flatten at that height - ease the slope around it first";
+            DigAction action = delta < 0 ? DigAction.Dig : delta > 0 ? DigAction.Drop : DigAction.Level;
+            no = no ?? WhyNotWork(action, AreaOf(vx - 1, vz - 1, vx + 1, vz + 1));
+            if (no != null) return new SurfaceEdit { Refusal = no };
+
+            // Tried first, to see what it does to the ground around it.
+            var command = new FlattenPlotCommand(vx, vz, targetRaw);
+            float[] before = Drawn(vx, vz);
+            command.Apply(Grid);
+            float[] after = Drawn(vx, vz);
+            float rise = 0f, most = 0f;
+            for (int i = 0; i < before.Length; i++)
+            {
+                rise = Mathf.Max(rise, after[i] - before[i]);
+                most = Mathf.Max(most, Mathf.Abs(after[i] - before[i]));
+            }
+            if (rise > FlattenRise) no = "too deep to fill in one go - raise it with the shovel first";
+            else if (_guessing) return new SurfaceEdit { Applied = true };
+            else if (!Hybrid.RoofHolds(vx - 2, vz - 2, vx + 1, vz + 1)) no = RoofRefusal();
+            command.Revert(Grid);
+            if (no != null) return new SurfaceEdit { Refusal = no };
+
+            command.Reach = Mathf.CeilToInt(most * HeightGrid.UnitsPerMetre) + 1;
+            SurfaceEdit edit = MoveGround(command, delta, pack, true);
+            float shovels = units / (float)Mathf.Max(1, Settings.ShovelUnits);
+            edit.Note = string.Format("flat at {0:0.00} m", HeightGrid.ToMetres(targetRaw))
+                      + (delta == 0 ? "" : string.Format(" - {0} {1:0.#} shovel{2}", delta < 0 ? "dug" : "dropped", shovels, shovels == 1f ? "" : "s"));
             Tell(action, AreaOf(edit.VertexMinX, edit.VertexMinZ, edit.VertexMaxX, edit.VertexMaxZ), edit.Material);
             return edit;
+        }
+
+        /// <summary>The drawn ground as far as flattening one plot can change it.</summary>
+        float[] Drawn(int vx, int vz)
+        {
+            int detail = Hybrid.Ground.SamplesPerCell, reach = 2 * detail - 1, across = 2 * reach + 1;
+            var heights = new float[across * across];
+            for (int z = 0; z < across; z++)
+                for (int x = 0; x < across; x++)
+                    heights[z * across + x] = Hybrid.Ground.SampleMetres(Mathf.Clamp(vx * detail - reach + x, 0, Grid.CellsX * detail), Mathf.Clamp(vz * detail - reach + z, 0, Grid.CellsZ * detail));
+            return heights;
+        }
+
+        bool FlatNear(int vx, int vz)
+        {
+            if (Grid.FlatPlots == 0) return false;
+            for (int z = vz - 2; z <= vz + 2; z++)
+                for (int x = vx - 2; x <= vx + 2; x++)
+                    if (Grid.IsFlat(x, z)) return true;
+            return false;
         }
 
         static void Carry(IMaterialStore pack, GroundBlocks.Receipt receipt)
@@ -515,7 +629,7 @@ namespace Terraform.Simulation
         /// first, because layers are measured down from the surface: left until later, ground dug
         /// through its turf would grow a new one.
         /// </summary>
-        void WatchPlots(int cx0, int cz0, int cx1, int cz1)
+        void WatchPlots(int cx0, int cz0, int cx1, int cz1, int stepUnits)
         {
             cx0 = Mathf.Max(0, cx0); cz0 = Mathf.Max(0, cz0);
             cx1 = Mathf.Min(Grid.CellsX - 1, cx1); cz1 = Mathf.Min(Grid.CellsZ - 1, cz1);
@@ -532,8 +646,8 @@ namespace Terraform.Simulation
                 }
             }
 
-            // One shovel either way, and a block below that in case the top ones are nearly empty.
-            int reach = Settings.ShovelUnits * 50 + 1;
+            // One step either way, and a block below that in case the top ones are nearly empty.
+            int reach = stepUnits * 50 + 1;
             Hybrid.Blocks.Watch(cx0, cz0, cx1, cz1, low - reach - GroundBlocks.BlockMm, high + reach);
         }
 
@@ -669,7 +783,7 @@ namespace Terraform.Simulation
             return edit;
         }
 
-        SurfaceEdit Apply(VertexRectCommand command, int rx0, int rz0, int rx1, int rz1)
+        SurfaceEdit Apply(VertexRectCommand command, int rx0, int rz0, int rx1, int rz1, bool roofChecked = false)
         {
             var edit = new SurfaceEdit();
 
@@ -682,7 +796,7 @@ namespace Terraform.Simulation
                 return edit;
             }
 
-            if (!Hybrid.ResyncCells(rx0, rz0, rx1, rz1))
+            if (!(roofChecked ? Hybrid.Follow(rx0, rz0, rx1, rz1) : Hybrid.ResyncCells(rx0, rz0, rx1, rz1)))
             {
                 _log.Undo(Grid);
                 Hybrid.ResyncCells(rx0, rz0, rx1, rz1);
@@ -718,7 +832,7 @@ namespace Terraform.Simulation
             int rx0 = command.Vx0 - 2, rz0 = command.Vz0 - 2;
             int rx1 = command.Vx0 + command.W, rz1 = command.Vz0 + command.H;
 
-            edit.Refusal = WhyNotWork(command.NetUnits < 0 ? DigAction.Drop : DigAction.Dig, AreaOf(command.Vx0 - 1, command.Vz0 - 1, command.Vx0 + command.W, command.Vz0 + command.H));
+            edit.Refusal = WhyNotWork(command.NetUnits < 0 ? DigAction.Drop : command.NetUnits > 0 ? DigAction.Dig : DigAction.Level, AreaOf(command.Vx0 - 1, command.Vz0 - 1, command.Vx0 + command.W, command.Vz0 + command.H));
             if (edit.Refusal != null) { _log.Redo(Grid); return edit; }
 
             // A mine opened here since: the same rim a shovel may not touch, undo may not either.
@@ -738,7 +852,7 @@ namespace Terraform.Simulation
             var receipt = command.Receipt as GroundBlocks.Receipt;
             if (receipt != null)
             {
-                WatchPlots(rx0, rz0, rx1, rz1);
+                WatchPlots(rx0, rz0, rx1, rz1, Mathf.Max(Settings.ShovelUnits, command.Reach));
                 Hybrid.FillMaterial = receipt.Moved.Bulk;
             }
 
@@ -759,6 +873,7 @@ namespace Terraform.Simulation
             }
 
             edit.Applied = true;
+            edit.Note = command is FlattenPlotCommand ? "took back the flattening" : "took back the last shovel";
             edit.Volume = Shovels ? -command.NetUnits * UnitVolume : -command.SignedVolume;
             edit.MovedUnits = command.MovedUnits;
             edit.NetUnits = -command.NetUnits;
@@ -766,7 +881,7 @@ namespace Terraform.Simulation
             edit.VertexMinZ = rz0;
             edit.VertexMaxX = rx1 + 1;
             edit.VertexMaxZ = rz1 + 1;
-            Tell(edit.NetUnits < 0 ? DigAction.Dig : DigAction.Drop, AreaOf(edit.VertexMinX, edit.VertexMinZ, edit.VertexMaxX, edit.VertexMaxZ), edit.Material);
+            Tell(edit.NetUnits < 0 ? DigAction.Dig : edit.NetUnits > 0 ? DigAction.Drop : DigAction.Level, AreaOf(edit.VertexMinX, edit.VertexMinZ, edit.VertexMaxX, edit.VertexMaxZ), edit.Material);
             return edit;
         }
 

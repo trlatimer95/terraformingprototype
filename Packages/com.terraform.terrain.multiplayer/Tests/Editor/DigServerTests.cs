@@ -262,7 +262,7 @@ namespace Terraform.Tests
             {
                 int p = random.Next(20);
                 Vector3 eye = server.EyeOf(p);
-                var ask = new DigRequest { Number = ++numbers[p], Action = (DigAction)random.Next(4), Bite = 1f };
+                var ask = new DigRequest { Number = ++numbers[p], Action = (DigAction)random.Next(5), Bite = 1f };
                 ask.Vx = Mathf.RoundToInt(eye.x) + random.Next(-3, 4);
                 ask.Vz = Mathf.RoundToInt(eye.z) + random.Next(-3, 4);
                 ask.Site = new LevelSite { X0 = ask.Vx - 2, Z0 = ask.Vz - 2, Size = 5, TargetRaw = world.Grid.GetRaw(ask.Vx, ask.Vz) };

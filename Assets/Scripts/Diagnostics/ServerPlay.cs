@@ -223,6 +223,8 @@ namespace Terraform.Play
         {
             Vector3 feet = b.Body.Feet;
             bool inside = _scene.World.SolidAt(feet + Vector3.up * 0.35f) || _scene.World.SolidAt(feet + Vector3.up * 1f);
+            // Stored ground is level blocks, which stand proud of a steep drawn slope; above the drawn ground is outside.
+            inside &= feet.y + 0.35f < _scene.World.GroundMetresAt(feet.x, feet.z);
             b.InGround = inside ? b.InGround + dt : 0f;
 
             if (b.InGround > 0.5f || feet.y < _scene.World.GroundMetresAt(feet.x, feet.z) - 40f)

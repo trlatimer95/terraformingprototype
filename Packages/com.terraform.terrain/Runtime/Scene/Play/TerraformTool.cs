@@ -120,7 +120,7 @@ namespace Terraform.Play
         {
             int before = Pack.Total();
             Pack.Set(pack);
-            Note = !reply.Applied ? reply.Reason
+            Note = !string.IsNullOrEmpty(reply.Reason) ? reply.Reason
                  : (Pack.Total() >= before ? "got " : "dropped ") + reply.Material;
         }
 
@@ -193,6 +193,7 @@ namespace Terraform.Play
                 int left = Shovels ? -1 : +1;
                 if (InputCompat.LeftPressed) Terraform(left);
                 if (InputCompat.RightPressed) Terraform(-left);
+                if (InputCompat.FlattenPressed) Flatten();
             }
             else if (InputCompat.LeftPressed) Mine();
         }
@@ -212,6 +213,13 @@ namespace Terraform.Play
         public string ScriptedTerraform(Vector3 eye, Vector3 forward, int direction)
         {
             From(eye, forward, () => Terraform(direction));
+            return Note;
+        }
+
+        /// <summary>Flatten as the key would, aimed from a given eye. Returns the note the HUD would show.</summary>
+        public string ScriptedFlatten(Vector3 eye, Vector3 forward)
+        {
+            From(eye, forward, Flatten);
             return Note;
         }
 
@@ -379,7 +387,7 @@ namespace Terraform.Play
             if (Online) { Note = "undo is not available online"; return; }
 
             SurfaceEdit edit = _world.Undo(Pack);
-            Note = edit.Applied ? "took back the last shovel" : edit.Refusal;
+            Note = edit.Applied ? edit.Note : edit.Refusal;
             if (!edit.Applied) return;
 
             SoilUnits -= edit.NetUnits;
@@ -443,6 +451,31 @@ namespace Terraform.Play
                 edit = _world.LevelArea(cx0, cz0, cells, cells, target, StepUnits);
             }
 
+            Finish(edit);
+        }
+
+        /// <summary>
+        /// Make the cell under the crosshair flat in one press: at a locked level, at that of a flat cell
+        /// beside it, or at its own height. The cells around it keep theirs and bend to meet it.
+        /// </summary>
+        public void Flatten()
+        {
+            Note = null;
+            if (!HasTarget) { Note = "nothing within reach"; return; }
+
+            ushort level = LevelLocked ? LevelRaw : _world.FlattenLevel(TargetVx, TargetVz);
+            if (Online)
+            {
+                Ask(new DigRequest { Action = DigAction.Flatten, Vx = TargetVx, Vz = TargetVz, Site = new LevelSite { TargetRaw = level } });
+                return;
+            }
+
+            Finish(Shovels ? _world.FlattenPlot(TargetVx, TargetVz, level, Pack)
+                           : _world.LevelArea(TargetCx, TargetCz, 1, 1, FocusRaw, 0));
+        }
+
+        void Finish(SurfaceEdit edit)
+        {
             if (!edit.Applied)
             {
                 Note = edit.Refusal;
@@ -455,7 +488,8 @@ namespace Terraform.Play
             CutFill += edit.Volume;
             SoilUnits -= edit.NetUnits;
 
-            if (edit.MovedUnits == 0) Note = "already level here";
+            if (edit.Note != null) Note = edit.Note;
+            else if (edit.MovedUnits == 0) Note = "already level here";
             else if (Shovels) Note = (edit.NetUnits < 0 ? "dug " : "dropped ") + edit.Material;
 
             Show(edit);

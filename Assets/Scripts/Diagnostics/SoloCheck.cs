@@ -115,7 +115,7 @@ namespace Terraform.Play
             TerrainWorld w = _terrain.World;
             HybridWorld h = w.Hybrid;
             ulong ground = 14695981039346656037UL, ore = ground;
-            for (int z = 0; z <= w.Grid.CellsZ; z++) for (int x = 0; x <= w.Grid.CellsX; x++) ground = Mix(ground, w.Grid.GetRaw(x, z));
+            for (int z = 0; z <= w.Grid.CellsZ; z++) for (int x = 0; x <= w.Grid.CellsX; x++) ground = Mix(ground, w.Grid.GetStored(x, z));
             for (int z = 0; z < h.Spans.ColumnsZ; z++)
                 for (int x = 0; x < h.Spans.ColumnsX; x++)
                     if (h.IsMaterialised(x, z))

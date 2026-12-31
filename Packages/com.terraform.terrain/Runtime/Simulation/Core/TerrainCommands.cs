@@ -57,6 +57,9 @@ namespace Terraform.Core
         /// <summary>What the edit did to the ground's contents, kept so undo can put them back.</summary>
         public object Receipt;
 
+        /// <summary>The furthest the drawn ground moved, in height units: how deep undo must look.</summary>
+        public int Reach;
+
         ushort[] _old;
         float _volume;
         int _movedUnits;
@@ -89,6 +92,9 @@ namespace Terraform.Core
         /// <summary>Height this vertex should take. Return false to leave it alone.</summary>
         protected abstract bool TryTarget(HeightGrid grid, int vx, int vz, out int targetRaw);
 
+        /// <summary>Whether what this writes is marked as flattened.</summary>
+        protected virtual bool Flat { get { return false; } }
+
         /// <summary>Optional pre-pass, for commands that need a whole-footprint figure first.</summary>
         protected virtual void Prepare(HeightGrid grid) { }
 
@@ -110,19 +116,20 @@ namespace Terraform.Core
                     int vz = Vz0 + j;
 
                     ushort old = grid.GetRaw(vx, vz);
-                    _old[j * W + i] = old;
+                    _old[j * W + i] = grid.GetStored(vx, vz);
 
                     int target;
                     if (!TryTarget(grid, vx, vz, out target)) continue;
 
                     if (target < 0) target = 0;
                     if (target > HeightGrid.MaxRaw) target = HeightGrid.MaxRaw;
+                    if (Flat) grid.SetFlat(vx, vz, (ushort)target);
                     if (target == old) continue;
 
                     _movedUnits += Mathf.Abs(target - old);
                     _netUnits += target - old;
 
-                    grid.SetRaw(vx, vz, (ushort)target);
+                    if (!Flat) grid.SetRaw(vx, vz, (ushort)target);
                 }
             }
 
@@ -154,7 +161,7 @@ namespace Terraform.Core
 
             for (int j = 0; j < H; j++)
                 for (int i = 0; i < W; i++)
-                    grid.SetRaw(Vx0 + i, Vz0 + j, _old[j * W + i]);
+                    grid.SetStored(Vx0 + i, Vz0 + j, _old[j * W + i]);
         }
 
         public abstract string Describe();
@@ -487,6 +494,24 @@ namespace Terraform.Core
             return string.Format("level {0}x{1} cells toward {2:0.###} m, up to {3:0.###} m a click",
                 W - 1, H - 1, HeightGrid.ToMetres(TargetRaw), StepUnits * HeightGrid.MetresPerUnit);
         }
+    }
+
+    /// <summary>Put one plot at a height and mark it flat, so it is drawn level to its edges. No other plot moves.</summary>
+    public sealed class FlattenPlotCommand : VertexRectCommand
+    {
+        public readonly ushort TargetRaw;
+
+        public FlattenPlotCommand(int vx, int vz, ushort targetRaw) : base(vx, vz, 1, 1) { TargetRaw = targetRaw; }
+
+        protected override bool Flat { get { return true; } }
+
+        protected override bool TryTarget(HeightGrid grid, int vx, int vz, out int targetRaw)
+        {
+            targetRaw = TargetRaw;
+            return true;
+        }
+
+        public override string Describe() { return string.Format("flatten ({0},{1}) at {2:0.###} m", Vx0, Vz0, HeightGrid.ToMetres(TargetRaw)); }
     }
 
     /// <summary>

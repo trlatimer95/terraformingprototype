@@ -502,6 +502,12 @@ namespace Terraform.Simulation
         /// </summary>
         public bool ResyncCells(int cx0, int cz0, int cx1, int cz1)
         {
+            return RoofHolds(cx0, cz0, cx1, cz1) && Follow(cx0, cz0, cx1, cz1);
+        }
+
+        /// <summary>Whether the heights as they now stand leave enough roof over every tunnel here. Changes nothing.</summary>
+        public bool RoofHolds(int cx0, int cz0, int cx1, int cz1)
+        {
             LastEditHitRoof = false;
 
             int colX0 = Mathf.Max(0, cx0 * ColumnsPerCell);
@@ -537,35 +543,49 @@ namespace Terraform.Simulation
                     int newSurface = SurfaceMmAt(cx, cz);
                     if (newSurface >= Surface(i)) continue;      // not being lowered
 
-                    // Down to the first gap, not the first change of layer: turf lying on subsoil
-                    // is not a roof over it, and solid ground all the way down is not one at all.
-                    int under = column.Count - 1;
-                    while (under > 0 && column[under - 1].TopMm == column[under].BottomMm) under--;
-                    if (under == 0) continue;
-
-                    int roofBottom = column[under].BottomMm;
-
-                    // A roof this thin is not a roof, it is the lip of a pit, and protecting
-                    // it locks ground for no reason. Cutting a cube down from open ground
-                    // leaves exactly this all round the rim: a few centimetres of solid over
-                    // the air beside it, wherever the ground was higher than the top of the
-                    // cube. Every surface dig made a ring of them, and each one vetoed
-                    // lowering two cells out in every direction.
-                    //
-                    // So only a roof already worth keeping is defended, and it is defended
-                    // against being cut below the same threshold. A lip is left unprotected,
-                    // which also lets it be shovelled away -- the hole tidies up instead of
-                    // freezing the ground around it.
-                    if (Surface(i) - roofBottom < minRoofMm) continue;
-
-                    if (newSurface - roofBottom < minRoofMm)
+                    // Each run of solid ground the cut reaches, from the top. A run ends at a gap, not at a
+                    // change of layer: turf lying on subsoil is not a roof over it, and solid ground all
+                    // the way down is not one at all. A deep cut can go through a lip and into the roof
+                    // below it, so every run is judged and not only the first.
+                    for (int top = column.Count - 1; top >= 0 && newSurface < column[top].TopMm;)
                     {
-                        LastEditHitRoof = true;
-                        LastRoofMetres = SpanGrid.ToMetres(newSurface - roofBottom);
-                        return false;
+                        int under = top;
+                        while (under > 0 && column[under - 1].TopMm == column[under].BottomMm) under--;
+                        if (under == 0) break;
+
+                        // A roof this thin is not a roof, it is the lip of a pit, and protecting
+                        // it locks ground for no reason. Cutting a cube down from open ground
+                        // leaves exactly this all round the rim: a few centimetres of solid over
+                        // the air beside it, wherever the ground was higher than the top of the
+                        // cube. Every surface dig made a ring of them, and each one vetoed
+                        // lowering two cells out in every direction.
+                        //
+                        // So only a roof already worth keeping is defended, and it is defended
+                        // against being cut below the same threshold. A lip is left unprotected,
+                        // which also lets it be shovelled away -- the hole tidies up instead of
+                        // freezing the ground around it.
+                        int roofBottom = column[under].BottomMm;
+                        if (column[top].TopMm - roofBottom >= minRoofMm && newSurface - roofBottom < minRoofMm)
+                        {
+                            LastEditHitRoof = true;
+                            LastRoofMetres = Mathf.Max(0f, SpanGrid.ToMetres(newSurface - roofBottom));
+                            return false;
+                        }
+                        top = under - 1;
                     }
                 }
             }
+
+            return true;
+        }
+
+        /// <summary>Move the stored ground under these cells to the heights as they now stand, RoofHolds having been asked.</summary>
+        public bool Follow(int cx0, int cz0, int cx1, int cz1)
+        {
+            int colX0 = Mathf.Max(0, cx0 * ColumnsPerCell);
+            int colZ0 = Mathf.Max(0, cz0 * ColumnsPerCell);
+            int colX1 = Mathf.Min(Spans.ColumnsX - 1, (cx1 + 1) * ColumnsPerCell - 1);
+            int colZ1 = Mathf.Min(Spans.ColumnsZ - 1, (cz1 + 1) * ColumnsPerCell - 1);
 
             for (int cz = colZ0; cz <= colZ1; cz++)
             {

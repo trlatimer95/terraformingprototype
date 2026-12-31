@@ -22,7 +22,7 @@ It needs Unity 6000.7 or later and the Universal Render Pipeline. Either of Unit
    Scene**. The result goes in `Assets/Resources/Worlds`, under the scene's name.
 4. **Make the game's scene.** On an empty object add **Diggable Terrain** and type the baked name in **Baked
    World**. Press Play: there is a simple player. the mouse digs
-   and drops, **2** levels and **1** goes back to the shovel, **M** switches to the pickaxe and back.
+   and drops, **F** flattens the cell under the crosshair, **2** levels an area (**R** locks it) and **1** goes back to the shovel, **M** switches to the pickaxe and back.
 5. **Connect your game**, as below.
 
 ## Connect your game

@@ -107,7 +107,7 @@ namespace Terraform.Play
                 {
                     TerrainWorld.LevelPlan plan = Scene.Tool.Plan;
 
-                    GUILayout.Label(string.Format("Level       <b>{0:0.00} m</b>   {1}   [F {2}]",
+                    GUILayout.Label(string.Format("Level       <b>{0:0.00} m</b>   {1}   [R {2}]",
                         Scene.Tool.LevelMetres,
                         Scene.Tool.LevelLocked ? "<b>locked</b> - every pad aims here" : "follows your aim",
                         Scene.Tool.LevelLocked ? "release" : "lock"), _panel);
@@ -228,7 +228,7 @@ namespace Terraform.Play
             if (levelling)
             {
                 SitePlan plan = tool.Site;
-                GUILayout.Label(string.Format("Area        <b>{0} x {0}</b> plots   [wheel]        level <b>{1:0.00} m</b>   {2}   [F {3}]",
+                GUILayout.Label(string.Format("Area        <b>{0} x {0}</b> plots   [wheel]        level <b>{1:0.00} m</b>   {2}   [R {3}]",
                     tool.BrushCells, tool.LevelMetres,
                     tool.LevelLocked ? "<b>locked here</b>" : "follows your aim",
                     tool.LevelLocked ? "release" : "lock"), _panel);
@@ -275,13 +275,13 @@ namespace Terraform.Play
 
             string keys = Scene.Tool.Doing == TerraformTool.Job.Terraform && Scene.World.Shovels
                 ? (Scene.Tool.Tool == TerraformTool.SurfaceTool.Level
-                    ? "<b>LMB</b> level one shovel   <b>1</b> dig   <b>2</b> level   <b>wheel</b> area   <b>F</b> lock area   "
+                    ? "<b>LMB</b> level one shovel   <b>1</b> dig   <b>2</b> level   <b>wheel</b> area   <b>R</b> lock area   "
                     : "<b>LMB</b> dig   <b>RMB</b> drop   <b>1</b> dig   <b>2</b> level   ") +
-                  (Demo.Online == null ? "<b>Z</b> undo   " : "") + "<b>Tab</b> heights   <b>G</b> grid   <b>M</b> mine"
+                  "<b>F</b> flatten cell   " + (Demo.Online == null ? "<b>Z</b> undo   " : "") + "<b>Tab</b> heights   <b>G</b> grid   <b>M</b> mine"
                 : Demo.Online != null
                 ? "<b>LMB</b> dig   <b>T</b> selective   <b>-/=</b> bite   <b>O</b> next vein   <b>M</b> shovel"
                 : Scene.Tool.Doing == TerraformTool.Job.Terraform
-                ? "<b>LMB</b> raise   <b>RMB</b> lower   <b>1</b> sculpt   <b>2</b> level   <b>wheel</b> size   <b>F</b> lock level   " +
+                ? "<b>LMB</b> raise   <b>RMB</b> lower   <b>1</b> sculpt   <b>2</b> level   <b>wheel</b> size   <b>R</b> lock level   <b>F</b> flatten   " +
                   "<b>Z</b> undo   <b>Tab</b> heights   <b>G</b> grid   <b>M</b> mine"
                 : "<b>LMB</b> dig   <b>T</b> selective   <b>-/=</b> bite   <b>C</b> column   " +
                   "<b>V</b> rock   <b>K</b> footprint   <b>B</b> show ore   <b>O</b> next vein   <b>M</b> terraform";
@@ -304,7 +304,7 @@ namespace Terraform.Play
         /// </summary>
         void DrawHeights()
         {
-            if (!Demo.ShowHeights) return;
+            if (!Demo.ShowHeights || Event.current.type != EventType.Repaint) return;
             if (Scene.Tool.Doing != TerraformTool.Job.Terraform) return;
 
             Camera cam = Scene.Cam;
@@ -338,6 +338,8 @@ namespace Terraform.Play
                     Vector3 screen = cam.WorldToScreenPoint(world);
                     if (screen.z <= 0.5f) continue;
 
+                    if (!InSight(cam.transform.position, world)) continue;
+
                     // The same ramp the grid is shaded with, so a number and the line under it
                     // never disagree about whether that point is level.
                     Color tint = Scene.Markers != null
@@ -355,6 +357,16 @@ namespace Terraform.Play
             }
 
             GUI.color = previous;
+        }
+
+        /// <summary>
+        /// Whether nothing stands between the eye and a number. They are painted over the finished picture, so
+        /// unlike the grid lines they would otherwise show through a hill. Looked for a little above the ground,
+        /// or the ground a number lies on would hide it.
+        /// </summary>
+        static bool InSight(Vector3 eye, Vector3 ground)
+        {
+            return !Physics.Linecast(eye, ground + Vector3.up * 0.15f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
         }
 
         /// <summary>

@@ -64,6 +64,12 @@ namespace Terraform.Diagnostics
             if (_scene.World.Shovels)
             {
                 bool swingsOnly = System.Array.IndexOf(args, "-swingsOnly") >= 0;
+                if (CommandLine.Has("-flattenOnly"))
+                {
+                    yield return Flattening();
+                    Application.Quit(0);
+                    yield break;
+                }
                 if (!swingsOnly)
                 {
                     yield return Shovelling();
@@ -197,6 +203,70 @@ namespace Terraform.Diagnostics
             yield return null;
             yield return null;
             yield return Shot("8-pit-beside");
+        }
+
+        /// <summary>One press on a slope makes a flat cell; pressing at its edge carries the same level on.</summary>
+        IEnumerator Flattening()
+        {
+            TerraformTool tool = _scene.Tool;
+            HeightGrid grid = _scene.Grid;
+            int px, pz;
+            if (!FindSlope(grid, out px, out pz)) { Say("no slope found to flatten"); yield break; }
+            Vector3 centre = _scene.World.PlotWorld(px, pz), eye = centre + new Vector3(-1.6f, 3f, -1.6f);
+            Look(eye, centre);
+            Demo.ShowPanel = false;
+            tool.ScriptedAim(eye, (centre - eye).normalized);
+            yield return null;
+            yield return null;
+            yield return Shot("flat-1-before");
+            Say("slope: this cell varies by {0:0.000} m underfoot", Varies(px, pz));
+
+            int vx = tool.TargetVx, vz = tool.TargetVz, level = grid.GetRaw(vx, vz);
+            var around = new int[9];
+            for (int i = 0; i < 9; i++) around[i] = grid.GetRaw(vx - 1 + i % 3, vz - 1 + i / 3);
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            string note = tool.ScriptedFlatten(eye, (centre - eye).normalized);
+            Say("{0} ({1:0.0} ms)", note, watch.Elapsed.TotalMilliseconds);
+            yield return new WaitForFixedUpdate();
+            Check("the cell underfoot is flat after one press", Varies(vx, vz) < 0.01f);
+            bool kept = true;
+            for (int i = 0; i < 9; i++) kept &= around[i] == grid.GetRaw(vx - 1 + i % 3, vz - 1 + i / 3);
+            Check("and no cell around it changed height", kept);
+            tool.ScriptedAim(eye, (centre - eye).normalized);
+            yield return null;
+            yield return null;
+            yield return Shot("flat-2-one-press");
+
+            for (int i = 1; i <= 2; i++)
+            {
+                Vector3 next = _scene.World.PlotWorld(vx + i, vz);
+                Vector3 from = next + new Vector3(-0.6f, 3f, -0.6f);
+                Say("next cell: {0}", tool.ScriptedFlatten(from, (next - from).normalized));
+                yield return new WaitForFixedUpdate();
+                Check("the next cell is flat at the same height", Varies(vx + i, vz) < 0.01f && grid.GetRaw(vx + i, vz) == level);
+            }
+            Check("and the first still is", Varies(vx, vz) < 0.01f);
+            Look(eye, _scene.World.PlotWorld(vx + 1, vz));
+            _scene.ShowMarkers = false;
+            yield return null;
+            yield return null;
+            yield return Shot("flat-3-three-cells");
+        }
+
+        /// <summary>How uneven the drawn cell round a plot is, by what a foot would land on.</summary>
+        float Varies(int vx, int vz)
+        {
+            float low = float.MaxValue, high = float.MinValue;
+            for (int j = -4; j <= 4; j++)
+                for (int i = -4; i <= 4; i++)
+                {
+                    Vector3 p = _scene.World.PlotWorld(vx, vz) + new Vector3(i, 0f, j) * (0.12f * _scene.Grid.CellSize);
+                    RaycastHit hit;
+                    if (!_scene.TerrainView.ColliderAt(p.x, p.z).Raycast(new Ray(new Vector3(p.x, 3000f, p.z), Vector3.down), out hit, 6000f)) return float.MaxValue;
+                    low = Mathf.Min(low, hit.point.y);
+                    high = Mathf.Max(high, hit.point.y);
+                }
+            return high - low;
         }
 
         /// <summary>Hold the camera where the scripted player looks from, so the picture shows the work.</summary>

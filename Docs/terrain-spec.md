@@ -312,6 +312,22 @@ cheaper server-side update or a revised target.
 Mining swings on the 4 km world, digging, yields and wall drawing together, took about 1 ms, in four
 measured swings. Tracking materials did not measurably slow the slowest shovel click.
 
+## 9a. Flattening one cell (built)
+
+**F** makes the cell under the crosshair perfectly flat, to its edges and corners, in one press.
+
+- **No other cell changes height.** The cells around it bend to meet its edges, in the half of each nearest it.
+- **Its height** is the locked level if **R** has locked one, else that of a flat cell beside it, so a pad grows level
+  one press at a time, else its own.
+- **It stays flat** whatever is done beside it, until it is dug or dropped on itself.
+- **It costs** what the cell itself moves: nothing at its own height, since what the high side loses fills the low side.
+- Two flat cells at different heights meet in a steep step along the edge they share.
+- It is refused beside a mine opening, where it would thin a tunnel's roof, where the cell would stand too far above or
+  below its neighbours, and where ground would rise over 1.4 m, which could bury someone.
+
+A flat cell is a mark kept in the top bit of its stored height, so it is saved, sent and undone with it. Heights
+therefore stop at 1638 m.
+
 ## 9b. Packages (built)
 
 The ground is two Unity packages that games install. This project is the workshop where they are made.

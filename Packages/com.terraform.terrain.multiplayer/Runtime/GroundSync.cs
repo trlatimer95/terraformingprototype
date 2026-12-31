@@ -57,7 +57,7 @@ namespace Terraform.Net
         {
             ulong sum = 0;
             foreach (KeyValuePair<int, ushort> v in grid.Changed)
-                sum += Item((ulong)v.Key, grid.GetRaw(v.Key % grid.VertsX, v.Key / grid.VertsX));
+                sum += Item((ulong)v.Key, grid.GetStored(v.Key % grid.VertsX, v.Key / grid.VertsX));
             return sum;
         }
 
@@ -126,7 +126,7 @@ namespace Terraform.Net
             // Ground a saved world was dug into before anyone here had joined.
             foreach (KeyValuePair<int, ushort> v in world.Grid.Changed)
             {
-                ushort raw = _heights[v.Key] = world.Grid.GetRaw(v.Key % world.Grid.VertsX, v.Key / world.Grid.VertsX);
+                ushort raw = _heights[v.Key] = world.Grid.GetStored(v.Key % world.Grid.VertsX, v.Key / world.Grid.VertsX);
                 _heightSum += HeightItem(v.Key, raw);
             }
             var dug = new List<int>();
@@ -172,7 +172,7 @@ namespace Terraform.Net
                     for (int vx = Mathf.Max(0, r.xMin); vx <= Mathf.Min(grid.CellsX, r.xMax); vx++)
                     {
                         int i = vz * grid.VertsX + vx;
-                        ushort now = grid.GetRaw(vx, vz), told;
+                        ushort now = grid.GetStored(vx, vz), told;
                         if (!_heights.TryGetValue(i, out told)) told = grid.OriginalRaw(vx, vz);
                         if (now == told) continue;
                         _heightSum += HeightItem(i, now) - HeightItem(i, told);
@@ -429,7 +429,7 @@ namespace Terraform.Net
             foreach (int i in heights)
             {
                 w.Count(i - last);
-                w.UShort(grid.GetRaw(i % grid.VertsX, i / grid.VertsX));
+                w.UShort(grid.GetStored(i % grid.VertsX, i / grid.VertsX));
                 last = i;
             }
 
@@ -498,7 +498,7 @@ namespace Terraform.Net
             {
                 at = Step(at, r.Int(), grid.VertsX * grid.VertsZ);
                 int vx = at % grid.VertsX, vz = at / grid.VertsX;
-                grid.SetRaw(vx, vz, r.UShort());
+                grid.SetStored(vx, vz, r.UShort());
                 NoteSurface(vx, vz);
             }
 

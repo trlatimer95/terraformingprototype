@@ -19,7 +19,10 @@ namespace Terraform.Core
     {
         public const int UnitsPerMetre = 20;   // 5 cm, and every tenth of a metre is exact
         public const float MetresPerUnit = 1f / UnitsPerMetre;
-        public const ushort MaxRaw = ushort.MaxValue;   // 3276 m of world height
+        public const ushort MaxRaw = 0x7FFF;   // 1638 m of world height
+
+        /// <summary>The top bit of a stored height: this plot was flattened, and is drawn level to its edges.</summary>
+        const ushort FlatBit = 0x8000;
 
         public readonly int CellsX;
         public readonly int CellsZ;
@@ -117,7 +120,7 @@ namespace Terraform.Core
         public ushort OriginalRaw(int vx, int vz)
         {
             ushort original;
-            return _original != null && _original.TryGetValue(Index(vx, vz), out original) ? original : GetRaw(vx, vz);
+            return (ushort)((_original != null && _original.TryGetValue(Index(vx, vz), out original) ? original : GetStored(vx, vz)) & MaxRaw);
         }
 
         void Note(int i, ushort old, ushort now)
@@ -129,14 +132,31 @@ namespace Terraform.Core
 
         int Index(int vx, int vz) { return vz * VertsX + vx; }
 
-        public ushort GetRaw(int vx, int vz) { return _heights[Index(vx, vz)]; }
-        public float GetMetres(int vx, int vz) { return ToMetres(_heights[Index(vx, vz)]); }
+        public ushort GetRaw(int vx, int vz) { return (ushort)(_heights[Index(vx, vz)] & MaxRaw); }
+        public float GetMetres(int vx, int vz) { return ToMetres(GetRaw(vx, vz)); }
 
-        public void SetRaw(int vx, int vz, ushort raw)
+        /// <summary>How many plots are flattened. None, and nothing needs to look for them.</summary>
+        public int FlatPlots { get; private set; }
+
+        public bool IsFlat(int vx, int vz) { return InBounds(vx, vz) && (_heights[Index(vx, vz)] & FlatBit) != 0; }
+
+        /// <summary>Set a height. A flattened plot that is moved becomes ordinary ground again.</summary>
+        public void SetRaw(int vx, int vz, ushort raw) { SetStored(vx, vz, (ushort)Mathf.Min(raw, MaxRaw)); }
+
+        public void SetFlat(int vx, int vz, ushort raw) { SetStored(vx, vz, (ushort)(raw | FlatBit)); }
+
+        /// <summary>
+        /// Height and flatness together, in one number. Whatever copies ground from one place to another, a
+        /// save, the network or an undo, must use these two, or flattened plots arrive as ordinary ones.
+        /// </summary>
+        public ushort GetStored(int vx, int vz) { return _heights[Index(vx, vz)]; }
+
+        public void SetStored(int vx, int vz, ushort raw)
         {
             int i = Index(vx, vz);
             if (_original != null && _heights[i] != raw) Note(i, _heights[i], raw);
             if (Touched != null) Touched.Add(i);
+            FlatPlots += (raw >> 15) - (_heights[i] >> 15);
             _heights[i] = raw;
             Version++;
         }
@@ -190,6 +210,7 @@ namespace Terraform.Core
         {
             ushort raw = ToRaw(metres);
             for (int i = 0; i < _heights.Length; i++) _heights[i] = raw;
+            FlatPlots = 0;
             Version++;
         }
 

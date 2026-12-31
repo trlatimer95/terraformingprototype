@@ -73,7 +73,6 @@ namespace Terraform.Play
         public static bool RedoPressed { get { return Down(Key.Y); } }
         public static bool ToggleGridPressed { get { return Down(Key.Tab); } }
         public static bool EscapePressed { get { return Down(Key.Escape); } }
-        public static bool ResetPressed { get { return Down(Key.R); } }
         public static bool ToggleModelPressed { get { return Down(Key.M); } }
         public static bool RoundDownPressed { get { return Down(Key.Comma); } }
         public static bool RoundUpPressed { get { return Down(Key.Period); } }
@@ -93,7 +92,8 @@ namespace Terraform.Play
         public static bool SmoothPressed { get { return Down(Key.V); } }
         public static bool MarkersPressed { get { return Down(Key.G); } }
         public static bool SquarePressed { get { return Down(Key.K); } }
-        public static bool LevelLockPressed { get { return Down(Key.F); } }
+        public static bool LevelLockPressed { get { return Down(Key.R); } }
+        public static bool FlattenPressed { get { return Down(Key.F); } }
         public static bool DepositPressed { get { return Down(Key.O); } }
         public static bool HeatmapPressed { get { return Down(Key.B); } }
         public static bool PanelPressed { get { return Down(Key.F1); } }
@@ -136,7 +136,6 @@ namespace Terraform.Play
         public static bool RedoPressed { get { return Input.GetKeyDown(KeyCode.Y); } }
         public static bool ToggleGridPressed { get { return Input.GetKeyDown(KeyCode.Tab); } }
         public static bool EscapePressed { get { return Input.GetKeyDown(KeyCode.Escape); } }
-        public static bool ResetPressed { get { return Input.GetKeyDown(KeyCode.R); } }
         public static bool ToggleModelPressed { get { return Input.GetKeyDown(KeyCode.M); } }
         public static bool RoundDownPressed { get { return Input.GetKeyDown(KeyCode.Comma); } }
         public static bool RoundUpPressed { get { return Input.GetKeyDown(KeyCode.Period); } }
@@ -156,7 +155,8 @@ namespace Terraform.Play
         public static bool SmoothPressed { get { return Input.GetKeyDown(KeyCode.V); } }
         public static bool MarkersPressed { get { return Input.GetKeyDown(KeyCode.G); } }
         public static bool SquarePressed { get { return Input.GetKeyDown(KeyCode.K); } }
-        public static bool LevelLockPressed { get { return Input.GetKeyDown(KeyCode.F); } }
+        public static bool LevelLockPressed { get { return Input.GetKeyDown(KeyCode.R); } }
+        public static bool FlattenPressed { get { return Input.GetKeyDown(KeyCode.F); } }
         public static bool DepositPressed { get { return Input.GetKeyDown(KeyCode.O); } }
         public static bool HeatmapPressed { get { return Input.GetKeyDown(KeyCode.B); } }
         public static bool PanelPressed { get { return Input.GetKeyDown(KeyCode.F1); } }
@@ -180,7 +180,6 @@ namespace Terraform.Play
         public static bool RedoPressed { get { return false; } }
         public static bool ToggleGridPressed { get { return false; } }
         public static bool EscapePressed { get { return false; } }
-        public static bool ResetPressed { get { return false; } }
         public static bool ToggleModelPressed { get { return false; } }
         public static bool RoundDownPressed { get { return false; } }
         public static bool RoundUpPressed { get { return false; } }
@@ -201,6 +200,7 @@ namespace Terraform.Play
         public static bool MarkersPressed { get { return false; } }
         public static bool SquarePressed { get { return false; } }
         public static bool LevelLockPressed { get { return false; } }
+        public static bool FlattenPressed { get { return false; } }
         public static bool DepositPressed { get { return false; } }
         public static bool PanelPressed { get { return false; } }
 
